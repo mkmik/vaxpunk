@@ -5,22 +5,28 @@
 ; program does: on a channel to SYS$OUTPUT, or OPA0: for a process that
 ; has none, with $QIOW, a line at a time, which the executive writes
 ; whole. SYS$OUTPUT is the console, or a network unit for a SET HOST
-; session. It is in LIBRTL.EXE, the shareable image every program calls
-; (build.rs); lib/print.mar's PUT_LINE calls it too.
+; session; in a batch job, the log file DCL opened, a process permanent
+; file, which it writes a record to with RMS, as VMS's does. It is in
+; LIBRTL.EXE, the shareable image every program calls (build.rs);
+; lib/print.mar's PUT_LINE calls it too.
 ;
         .LIBRARY "starlet.mlb"
         $IODEF
 
         .PSECT  PUTOUTPUT_DATA, NOEXE, WRT, LONG
 CHAN:   .LONG   0                       ; SYS$OUTPUT's, once assigned
+PPF:    .LONG   0                       ; 1: SYS$OUTPUT is a process permanent file, RAB's
 OUTPUT: .ASCID  "SYS$OUTPUT"
 OPA0:   .ASCID  "OPA0:"
+FAB:    $FAB    FNA=OUTNAME, FNS=10, FAC=PUT    ; SYS$OUTPUT's, for RMS
+RAB:    $RAB    FAB=FAB, RBF=LINE
+OUTNAME:.ASCII  "SYS$OUTPUT"
 LINE:   .BLKB   1026
 
         .PSECT  PUTOUTPUT_CODE, EXE, LONG
 ; LIB$PUT_OUTPUT string: writes the string, by descriptor, its first 1024
-; characters, and CR LF, as VMS's run-time library does. R0 = $QIOW's
-; status.
+; characters, and CR LF, as VMS's run-time library does, or a record of
+; it to a process permanent file. R0 = $QIOW's status, or $PUT's.
         .ENTRY  LIB$PUT_OUTPUT, ^M<R2, R3>
         MOVL    4(AP), R1
         MOVZWL  (R1), R2
@@ -34,16 +40,30 @@ LINE:   .BLKB   1026
         MOVB    (R1)[R3], LINE[R3]
         INCL    R3
         BRB     20$
-30$:    MOVB    #13, LINE[R3]
+30$:    BLBS    PPF, 60$
+        MOVB    #13, LINE[R3]
         MOVB    #10, LINE+1[R3]
         ADDL2   #2, R3
         TSTL    CHAN
         BNEQ    50$
         $ASSIGN_S DEVNAM=OUTPUT, CHAN=CHAN
         BLBS    R0, 50$
-        $ASSIGN_S DEVNAM=OPA0, CHAN=CHAN
+        $OPEN   FAB=FAB                 ; a process permanent file?
+        BLBC    R0, 40$
+        BBS     #FAB$V_PPF, FAB+FAB$L_FOP, 35$
+        $CLOSE  FAB=FAB                 ; a file of that name
+        BRB     40$
+35$:    $CONNECT RAB=RAB
+        BLBC    R0, 40$
+        MOVL    #1, PPF
+        SUBL2   #2, R3
+        BRB     60$
+40$:    $ASSIGN_S DEVNAM=OPA0, CHAN=CHAN
         BLBC    R0, 90$
 50$:    $QIOW_S CHAN=CHAN, FUNC=#IO$_WRITEVBLK, P1=LINE, P2=R3
 90$:    RET
+60$:    MOVW    R3, RAB+RAB$W_RSZ
+        $PUT    RAB=RAB
+        RET
 
         .END

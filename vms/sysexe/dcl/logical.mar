@@ -65,6 +65,10 @@ V_DEFAULT:
         .ASCIC  "DEFAULT"
 V_DEVICES:
         .ASCIC  "DEVICES"
+V_TIME: .ASCIC  "TIME"
+TIMDSC: .LONG   23                      ; SHOW TIME's, from $ASCTIM
+        .ADDRESS TIMBUF
+TIMBUF: .BLKB   23
 
         .PSECT  CODE, EXE, LONG
 ; DCL$DEFINE, DEFINE[/PROCESS|/SYSTEM|/TABLE=table][/[NO]LOG]
@@ -133,8 +137,9 @@ DCL$DEASSIGN::
         BRW     DCL$DONE
 
 ; DCL$SHOW, SHOW DEFAULT: as DCL$SHOWDEF. SHOW DEVICES: as DCL$SHOWDEV.
+; SHOW TIME: the date and time, to the second, as VMS's DCL writes them.
 ; SHOW SYMBOL: as DCL$SHOWSYM. The other keywords' syntaxes run
-; SHOW.EXE.
+; SHOW.EXE, or QUEMAN.EXE.
 DCL$SHOW::
         .EXCEPTION_ENTRY
         MOVAB   V_OPTION, R1            ; the keyword, all of it
@@ -145,7 +150,18 @@ DCL$SHOW::
         MOVAB   V_DEVICES, R1
         BSBW    DCL$VERB
         BLBS    R0, DCL$SHOWDEV
+        MOVAB   V_TIME, R1
+        BSBW    DCL$VERB
+        BLBS    R0, 10$
         BRW     DCL$SHOWSYM             ; SYMBOL
+10$:    $ASCTIM_S TIMBUF=TIMDSC
+        ADDTEXT "  "
+        MOVAB   TIMBUF, R1
+        MOVL    #20, R2                 ; without the hundredths
+        BSBW    DCL$ADD
+        BSBW    DCL$SAY
+        MOVL    #SS$_NORMAL, R0
+        BRW     DCL$DONE
 
 ; DCL$CRETABLE, CREATE/NAME_TABLE[/PARENT_TABLE=table][/ATTRIBUTES=(...)]
 ; [/[NO]LOG] table: makes a logical name table ($CRELNT) under

@@ -64,6 +64,11 @@ $ ! enables as an operator terminal. To keep the console free of them,
 $ ! as VMS's SYLOGICALS.COM can, define this before it starts:
 $ !   DEFINE/SYSTEM/NOLOG OPC$OPA0_ENABLE FALSE
 $ RUN/DETACHED/PRIORITY=6/PROCESS_NAME=OPCOM SYS$SYSTEM:OPCOM
+$ ! JOB_CONTROL, the job controller, which keeps the batch queues and
+$ ! runs their jobs, as VMS's STARTUP starts it. Its queues last until
+$ ! the system stops: the queue manager starts, and SYS$BATCH is made,
+$ ! below, at each boot.
+$ RUN/DETACHED/PRIORITY=8/PROCESS_NAME=JOB_CONTROL SYS$SYSTEM:JOBCTL
 $ ! The users, SYSUAF.DAT, which LOGINOUT reads, AUTHORIZE and SET
 $ ! PASSWORD change: a copy on the ramdisk, which they can write, SYSTEM's
 $ ! alone, until the system stops. To keep the users from one boot to the
@@ -98,6 +103,9 @@ $ LABEL = F$GETDVI("DKB0:", "VOLNAM")
 $ DISMOUNT DKB0:
 $ MOUNT/SYSTEM DKB0: 'LABEL'
 $ READY:
+$ ! The queue manager, and the batch queue SUBMIT uses by default.
+$ START/QUEUE/MANAGER
+$ INITIALIZE/QUEUE/BATCH/START SYS$BATCH
 $ ! The console shows Username: only after a key, as VMS's does, which
 $ ! nothing else on it says.
 $ WRITE SYS$OUTPUT ""

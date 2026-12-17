@@ -480,7 +480,7 @@ MACRO
     UCB$L_LINK = 16, 0, 32, 1 %,  ! the DDB's next unit, by number, or 0
     UCB$L_DDT = 20, 0, 32, 1 %,  ! its driver's dispatch table, the DDB's
     UCB$L_VCB = 24, 0, 32, 1 %,  ! a disk's VCB, or 0
-    UCB$L_PID = 28, 0, 32, 0 %,  ! its owner: a terminal's, the process created on it, which a hangup deletes, or 0
+    UCB$L_PID = 28, 0, 32, 0 %,  ! its owner: a terminal's, the process created on it, which a hangup deletes; a mailbox's, who made it; or 0
     UCB$L_DEVCHAR = 32, 0, 32, 0 %,  ! DEV$ bits, $GETDVI's DVI$_DEVCHAR
     UCB$L_DEVCHAR2 = 36, 0, 32, 0 %,  ! and DEVCHAR2, DVI$_DEVCHAR2
     UCB$B_DEVCLASS = 40, 0, 8, 0 %,  ! DC$_: with the next three, a terminal's characteristics, IO$_SENSEMODE's 12 bytes

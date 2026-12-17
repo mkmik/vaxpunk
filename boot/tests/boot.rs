@@ -1836,6 +1836,50 @@ const STARTUP: Phase = Phase {
     ],
 };
 
+/// JOB_CONTROL, which STARTUP runs, and SYS$BATCH, the queue STARTUP
+/// makes: SUBMIT runs a procedure on MDA0: as a batch job of SYSTEM's,
+/// with its parameters, its mode BATCH, its log where /LOG_FILE says, and
+/// SYNCHRONIZE waits for it, the procedure's WAIT, and returns its final
+/// status; a job held and one for tomorrow wait in the queue, which SHOW
+/// QUEUE/FULL and SHOW ENTRY show; SET ENTRY/RELEASE runs one and
+/// DELETE/ENTRY deletes the other. SHOW TIME.
+const BATCH: Phase = Phase {
+    name: "batch",
+    secs: 30,
+    steps: &[(
+        "process USURP exited with status 1000043C",
+        1,
+        concat!(
+            "SHOW QUEUE\rCREATE MDA0:[000000]JOB.COM\r$ WAIT 00:00:02\r",
+            "$ WRITE SYS$OUTPUT \"BATCH: \", F$MODE(), \" \", P1, \" \", P2\r$ SHOW QUEUE\r$ EXIT 3\r\x1a",
+            "SUBMIT/LOG_FILE=MDA0:[000000]JOB.LOG/PARAMETERS=(one,\"Two\") MDA0:[000000]JOB\r",
+            "SYNCHRONIZE JOB\rTYPE MDA0:[000000]JOB.LOG\r",
+            "SUBMIT/HOLD/NOLOG/NAME=HELD MDA0:[000000]JOB\rSUBMIT/AFTER=TOMORROW/NOLOG MDA0:[000000]JOB\r",
+            "SHOW QUEUE/FULL\rSHOW ENTRY\rSET ENTRY 2/RELEASE\rSYNCHRONIZE/ENTRY=2\r",
+            "DELETE/ENTRY=3\rSHOW QUEUE\rSHOW TIME\rWRITE SYS$OUTPUT \"BATCH: \", \"done\"\r",
+        ),
+    )],
+    lines: &[
+        "$ SHOW QUEUE\nBatch queue SYS$BATCH, idle\n$ CREATE",
+        "Job JOB (queue SYS$BATCH, entry 1) started on SYS$BATCH\n",
+        "$ SYNCHRONIZE JOB\n%NONAME-I-NOMSG, Message number 00000003\n",
+        "BATCH: BATCH ONE Two\n",
+        "Batch queue SYS$BATCH, busy\n \n  Entry  Jobname         Username             Status\n",
+        "      1  JOB             SYSTEM               Executing\n",
+        "Job HELD (queue SYS$BATCH, entry 2) holding\n",
+        "Job JOB (queue SYS$BATCH, entry 3) holding until ",
+        "  /BASE_PRIORITY=4 /JOB_LIMIT=1 /OWNER=[SYSTEM] /PROTECTION=(S:M,O:D,G:R,W:S)\n",
+        "      3  JOB             SYSTEM               Holding until ",
+        "      2  HELD            SYSTEM               Holding\n",
+        "/NOLOG /PRIORITY=100\n         File: _MDA0:[000000]JOB.COM;1\n",
+        "  Entry  Jobname         Username     Blocks  Status\n",
+        "         On idle batch queue SYS$BATCH\n",
+        "$ SYNCHRONIZE/ENTRY=2\n%NONAME-I-NOMSG, Message number 00000003\n",
+        "$ DELETE/ENTRY=3\n$ SHOW QUEUE\nBatch queue SYS$BATCH, idle\n$ SHOW TIME\n  ",
+        "BATCH: done",
+    ],
+};
+
 /// AUTHORIZE adds JOE, in another UIC group, with a few privileges and
 /// his default directory on DKB0:, gives HELP SHOW from UAFHELP.HLB, and
 /// Return twice, shows him, whole and on a line, and
@@ -2021,6 +2065,7 @@ const PHASES: &[Phase] = &[
     SPAWN,
     MOUNTS,
     STARTUP,
+    BATCH,
     USERS,
 ];
 

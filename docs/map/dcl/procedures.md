@@ -64,9 +64,9 @@ note = "As RMS's RM1INPSCN, in DCL$DATALINE"
 [[feature]]
 id = "wait"
 title = "WAIT delta-time"
-status = "todo"
+status = "done"
 needs = ["/exec/timers", "/exec/time-conversion"]
-note = "Needs $BINTIM (PRD-0003 tier 1 #7)"
+note = "dcl/batch.mar: $BINTIM, then $SETIMR and $WAITFR; ADR-0051"
 
 [[feature]]
 id = "output"

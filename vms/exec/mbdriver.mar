@@ -15,8 +15,10 @@
 ; UCB's queue, in an IRP that holds what it reads, until a message is
 ; there to give it. MB$SEND writes for the executive: process rundown
 ; sends a process's termination message so (process.mar).
-; The executive makes one mailbox at boot, the operator's, MBA2:, which
-; OPCOM reads and $SNDOPR writes, as VMS's has it
+; The executive makes two mailboxes at boot, as VMS's has them: the job
+; controller's, MBA1:, which JOB_CONTROL reads and $SNDJBC and $GETQUI
+; write (docs/adr/0051-batch-jobs-and-the-job-controller.md), and the
+; operator's, MBA2:, which OPCOM reads and $SNDOPR writes
 ; (docs/adr/0042-opcom-reads-the-operators-mailbox.md).
 ; ponytail: a write is done at once, as VMS's with IO$M_NOW, and fails
 ; with SS$_MBFULL when there's no room, rather than waiting for a reader
@@ -59,6 +61,8 @@ EOF = -1                                ; MBM$L_LEN of IO$_WRITEOF's, an end of 
 COMHDR = 38                             ; $SNDOPR's header, before the sender's message
 OPRMAXMSG = 1024                        ; MBA2:'s longest message, the header with it, as VMS's
 OPRBUFQUO = 8192                        ; and the bytes it holds: OPCOM may be behind at boot
+JBCMAXMSG = 4096                        ; MBA1:'s longest message, a $SNDJBC with its items
+JBCBUFQUO = 16384                       ; and the bytes it holds
 
 MBX = DEV$M_REC!DEV$M_SHR!DEV$M_AVL!DEV$M_MBX!DEV$M_IDV!DEV$M_ODV ; a mailbox's DEV$ bits
 
@@ -68,8 +72,12 @@ MBX = DEV$M_REC!DEV$M_SHR!DEV$M_AVL!DEV$M_MBX!DEV$M_IDV!DEV$M_ODV ; a mailbox's 
         UCB     MB$AB_MBA0, MB$AB_MBADDB, MB$DDT, DC$_MAILBOX, MBX, DEFMBXMXMSG, TYPE=DT$_MBX, STS=UCB$M_ONLINE!UCB$M_TEMPLATE, SIZE=UCB$K_MBLENGTH ; their template
 SYS$GL_OPRMBX::                         ; the operator's mailbox, MBA2:: its UCB's address, or 0
         .LONG   0
+SYS$GL_JOBCTLMB::                       ; the job controller's mailbox, MBA1:: its UCB's address, or 0
+        .LONG   0
 OPRARGS:                                ; $CREMBX's arguments for it, which NEWMBX takes:
         .LONG   4, 1, 0, OPRMAXMSG, OPRBUFQUO   ; permanent, no channel, maxmsg, bufquo
+JBCARGS:                                ; and for MBA1:
+        .LONG   4, 1, 0, JBCMAXMSG, JBCBUFQUO
 
         .PSECT  $CODE$
 
@@ -126,6 +134,7 @@ OPRARGS:                                ; $CREMBX's arguments for it, which NEWM
         IFNPRIV SYSNAM, 80$
 22$:    BSBW    NEWMBX
         BLBC    R0, 80$
+        MOVL    PCB$L_PID(R4), UCB$L_PID(R5)    ; its owner, who made it
         TSTL    R7
         BEQL    40$
         SUBL2   #24, SP                 ; its name, _MBAn:, lognam's equivalence
@@ -202,19 +211,27 @@ NEWMBX:
 90$:    RSB
 
 ; MB$INIT: links the mailboxes' DDB on the I/O database, and makes the
-; operator's mailbox, MBA2:, as VMS's executive has it: permanent, with
-; no channel until OPCOM assigns one, and its UCB's address in
-; SYS$GL_OPRMBX, where $SNDOPR finds it. Without pool for it,
-; SYS$GL_OPRMBX stays 0, and $SNDOPR says no operator is there. Uses
-; R0-R5.
+; job controller's mailbox, MBA1:, and the operator's, MBA2:, as VMS's
+; executive has them: permanent, with no channel until JOB_CONTROL and
+; OPCOM assign theirs, and their UCBs' addresses in SYS$GL_JOBCTLMB and
+; SYS$GL_OPRMBX. Without pool for one, its cell stays 0. Uses R0-R5.
 MB$INIT::
         .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5>
         MOVAB   MB$AB_MBADDB, R0
         BSBW    IOC$LINK_DDB
+        CALLG   JBCARGS, JBCMBX
         CALLG   OPRARGS, OPRMBX
         RSB
 
-; OPRMBX: MB$INIT's, with AP = OPRARGS, for NEWMBX.
+; JBCMBX: MB$INIT's, with AP = JBCARGS, for NEWMBX: MBA1:.
+        .ENTRY  JBCMBX, ^M<R2, R3, R5>
+        CLRW    MB$AB_MBA0+UCB$W_UNIT_SEED      ; NEWMBX gives the next, 1
+        BSBW    NEWMBX
+        BLBC    R0, 90$
+        MOVL    R5, SYS$GL_JOBCTLMB
+90$:    RET
+
+; OPRMBX: MB$INIT's, with AP = OPRARGS, for NEWMBX: MBA2:.
         .ENTRY  OPRMBX, ^M<R2, R3, R5>
         MOVW    #1, MB$AB_MBA0+UCB$W_UNIT_SEED  ; NEWMBX gives the next, 2
         BSBW    NEWMBX
@@ -543,12 +560,13 @@ UNUSED:
         BRB     10$
 90$:    RSB
 
-; MAILBOX: R5 = a UCB. R0 = 1 if it is a mailbox's, else 0. Keeps every
-; other register.
+; MAILBOX: R5 = a UCB. R0 = 1 if it is a mailbox's, this driver's,
+; else 0: the null device, NLA0:, has a mailbox's class and DEV$M_MBX
+; too, as on VMS. Keeps every other register.
 MAILBOX:
         .JSB_ENTRY
         CLRL    R0
-        CMPB    UCB$B_DEVCLASS(R5), #DC$_MAILBOX
+        CMPL    UCB$L_DDT(R5), #MB$DDT
         BNEQ    10$
         INCL    R0
 10$:    RSB

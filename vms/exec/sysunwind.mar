@@ -31,6 +31,8 @@
         .LIBRARY "starlet.mlb"
         $CHFDEF
         $FDSCDEF
+        $FABDEF
+        $RABDEF
         $FRMDEF
         $INTSTKDEF
         $IODEF
@@ -379,8 +381,10 @@ FHANDLER:
 ; arguments follow it, as many as its message has, past the count if need
 ; be: an exception's PC and PSL, which EXE$CATCHALL's count leaves out, as
 ; on VMS. Another facility's follow their count, and are 0 past the last;
-; one that ends msgvec has none. R0 = $QIOW's status, or $ASSIGN's
-; error. Runs in the caller's mode.
+; one that ends msgvec has none. In a batch job, where SYS$OUTPUT is the
+; log file, a process permanent file, each line is a record of it
+; (PPFPUT). R0 = $QIOW's status, $PUT's, or $ASSIGN's error. Runs in the
+; caller's mode.
 ; ponytail: no action routine or facility name, the FAO directives the
 ; executive's messages use, on SYS$OUTPUT, not SYS$ERROR.
         .ENTRY  SYS$PUTMSG, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
@@ -479,6 +483,9 @@ FHANDLER:
         ADDL2   #2, R8
         $ASSIGN_S DEVNAM=OUTPUT, CHAN=(R6)
         BLBS    R0, 60$
+        BSBW    PPFPUT
+        TSTL    R0
+        BNEQ    90$
         $ASSIGN_S DEVNAM=OPA0, CHAN=(R6)
         BLBC    R0, 90$
 60$:    $QIOW_S CHAN=(R6), FUNC=#IO$_WRITEVBLK, P1=(R4), P2=R8
@@ -486,6 +493,61 @@ FHANDLER:
         $DASSGN_S CHAN=(R6)
         MOVL    (SP)+, R0
 90$:    RET
+
+; PPFPUT: R4 = $PUTMSG's lines, CR LF after each, R8 = their length. If
+; SYS$OUTPUT is a process permanent file, as a batch job's log is,
+; writes each line to it, a record, with RMS. R0 = $PUT's status, or 0
+; if it isn't one.
+PPFPUT:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R5, R7, R9, R10, R11>
+        SUBL2   #FAB$C_BLN+RAB$C_BLN, SP
+        MOVL    SP, R9                  ; the FAB, then the RAB
+        PUSHL   R4
+        MOVC5   #0, (SP), #0, #FAB$C_BLN+RAB$C_BLN, (R9)
+        MOVL    (SP)+, R4
+        MOVB    #FAB$C_BID, FAB$B_BID(R9)
+        MOVB    #FAB$C_BLN, FAB$B_BLN(R9)
+        MOVL    OUTPUT+4, FAB$L_FNA(R9)
+        MOVB    OUTPUT, FAB$B_FNS(R9)
+        MOVB    #FAB$M_PUT, FAB$B_FAC(R9)
+        $OPEN   FAB=(R9)
+        BLBC    R0, 80$
+        BBS     #FAB$V_PPF, FAB$L_FOP(R9), 10$
+        $CLOSE  FAB=(R9)                ; a file of that name
+        BRB     80$
+10$:    MOVAB   FAB$C_BLN(R9), R7
+        MOVB    #RAB$C_BID, RAB$B_BID(R7)
+        MOVB    #RAB$C_BLN, RAB$B_BLN(R7)
+        MOVL    R9, RAB$L_FAB(R7)
+        $CONNECT RAB=(R7)
+        BLBC    R0, 70$
+        MOVL    R4, R10                 ; a line
+        ADDL3   R4, R8, R11             ; past the last
+20$:    MOVL    R10, R2                 ; its CR
+30$:    CMPL    R2, R11
+        BGEQU   40$
+        CMPB    (R2), #13
+        BEQL    40$
+        INCL    R2
+        BRB     30$
+40$:    MOVL    R10, RAB$L_RBF(R7)
+        SUBL3   R10, R2, R0
+        MOVW    R0, RAB$W_RSZ(R7)
+        $PUT    RAB=(R7)
+        BLBC    R0, 60$
+        ADDL3   #2, R2, R10             ; past CR LF
+        CMPL    R10, R11
+        BLSSU   20$
+60$:    PUSHL   R0
+        $DISCONNECT RAB=(R7)
+        MOVL    (SP)+, R0
+70$:    PUSHL   R0
+        $CLOSE  FAB=(R9)
+        MOVL    (SP)+, R0
+        BRB     90$
+80$:    CLRL    R0
+90$:    ADDL2   #FAB$C_BLN+RAB$C_BLN, SP
+        RSB
 
 ; PUT: R0 = a character, R4 = the lines, R8 = their length. Appends the
 ; character, if there is room for it and CR LF.

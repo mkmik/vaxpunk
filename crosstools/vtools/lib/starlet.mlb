@@ -765,6 +765,7 @@ DVI$_DEVTYPE = 6                        ; DT$_
 DVI$_DEVBUFSIZ = 8                      ; a terminal's width, a disk's block size, a mailbox's longest message
 DVI$_DEVDEPEND = 10                     ; a terminal's TT$ bits, its page in the top byte
 DVI$_UNIT = 12
+DVI$_PID = 14                           ; its owner's PID: a terminal's process's, a mailbox's creator's; MBA1:'s, JOB_CONTROL
 DVI$_ERRCNT = 20
 DVI$_DEVDEPEND2 = 28                    ; a terminal's TT2$ bits
 DVI$_REFCNT = 30                        ; the channels assigned to it
@@ -866,6 +867,7 @@ DC$_DISK = 1
 DC$_TERM = 66
 DC$_MAILBOX = 160                       ; a mailbox's; BG0: and its units have 0, as TCP/IP Services'
 DT$_MBX = 1                             ; a mailbox's type: a local memory mailbox
+DT$_NULL = 3                            ; the null device's, NLA0:, of class DC$_MAILBOX
 DT$_TTYUNKN = 0                         ; a terminal's type: unknown
 DT$_VT52 = 64
 DT$_VT100 = 96
@@ -1030,6 +1032,8 @@ DEV$M_RED = ^X100
         .MACRO  $MSGDEF
 MSG$_DELPROC = 3                        ; a process was deleted: its termination message, $ACCDEF
 MSG$_OPRQST = 8                         ; $SNDOPR's, to OPCOM
+MSG$_SNDJBC = 15                        ; $SNDJBC's, to JOB_CONTROL
+MSG$_GETQUI = 16                        ; $GETQUI's, to JOB_CONTROL
         .ENDM   $MSGDEF
 
 ; $ACCDEF: a process's termination message, which the mailbox whose unit
@@ -2274,9 +2278,172 @@ PQL$_LENGTH = 15                        ; how many there are, with LISTEND
 
 ; $PRCDEF: $CREPRC's status flags, stsflg.
         .MACRO  $PRCDEF
+PRC$V_BATCH = 4                         ; a batch job's process: its mode is JPI$K_BATCH
+PRC$M_BATCH = ^X10
 PRC$V_DETACH = 9                        ; a detached process, of the creator's UIC
 PRC$M_DETACH = ^X200
         .ENDM   $PRCDEF
+
+; $SJCDEF: $SNDJBC's function codes and item codes, VMS's values.
+        .MACRO  $SJCDEF
+SJC$_ABORT_JOB = 1                      ; functions
+SJC$_ALTER_JOB = 3
+SJC$_ALTER_QUEUE = 4
+SJC$_BATCH_SERVICE = 7
+SJC$_CREATE_JOB = 10
+SJC$_CREATE_QUEUE = 11
+SJC$_DELETE_JOB = 17
+SJC$_DELETE_QUEUE = 18
+SJC$_ENTER_FILE = 19
+SJC$_PAUSE_QUEUE = 21
+SJC$_START_QUEUE = 24
+SJC$_START_QUEUE_MANAGER = 25
+SJC$_STOP_QUEUE = 27
+SJC$_STOP_QUEUE_MANAGER = 28
+SJC$_SYNCHRONIZE_JOB = 29
+SJC$_DELETE_QUEUE_MANAGER = 32
+SJC$_AFTER_TIME = 3                     ; items: a quadword, when the job may start
+SJC$_NO_AFTER_TIME = 4
+SJC$_BASE_PRIORITY = 7                  ; a longword, the queue's
+SJC$_BATCH = 8                          ; the queue is a batch queue
+SJC$_CREATE_START = 23                  ; start the queue it makes
+SJC$_ENTRY_NUMBER = 30                  ; the job's entry number, a longword
+SJC$_ENTRY_NUMBER_OUTPUT = 31           ; the new job's, out
+SJC$_FILE_SPECIFICATION = 42            ; the procedure
+SJC$_HOLD = 71                          ; the job waits for a release
+SJC$_NO_HOLD = 72
+SJC$_JOB_LIMIT = 78                     ; a longword: jobs that run at once
+SJC$_JOB_NAME = 79
+SJC$_JOB_STATUS_OUTPUT = 88             ; a longword, out: a job's final status
+SJC$_LOG_DELETE = 95
+SJC$_NO_LOG_DELETE = 96
+SJC$_LOG_SPECIFICATION = 98             ; the log file
+SJC$_NO_LOG_SPECIFICATION = 99          ; no log file
+SJC$_LOG_SPOOL = 100
+SJC$_NO_LOG_SPOOL = 101
+SJC$_NEXT_JOB = 105                     ; STOP_QUEUE: once the jobs running end
+SJC$_NOTIFY = 108                       ; a broadcast to the user when the job ends
+SJC$_NO_NOTIFY = 109
+SJC$_OWNER_UIC = 112
+SJC$_PARAMETER_1 = 119                  ; P1, to PARAMETER_8, 126
+SJC$_PARAMETER_2 = 120
+SJC$_PARAMETER_3 = 121
+SJC$_PARAMETER_4 = 122
+SJC$_PARAMETER_5 = 123
+SJC$_PARAMETER_6 = 124
+SJC$_PARAMETER_7 = 125
+SJC$_PARAMETER_8 = 126
+SJC$_PROTECTION = 133
+SJC$_QUEUE = 134                        ; the queue's name
+        .ENDM   $SJCDEF
+
+; $QUIDEF: $GETQUI's function codes, item codes and the bits of its
+; flags items, VMS's values.
+        .MACRO  $QUIDEF
+QUI$_CANCEL_OPERATION = 1               ; functions: forget the search
+QUI$_DISPLAY_FILE = 3
+QUI$_DISPLAY_JOB = 5                    ; the next job of the queue found last
+QUI$_DISPLAY_QUEUE = 6                  ; the next queue SEARCH_NAME matches
+QUI$_TRANSLATE_QUEUE = 7
+QUI$_DISPLAY_ENTRY = 8                  ; the next entry SEARCH_NUMBER or SEARCH_USERNAME picks
+QUI$_AFTER_TIME = 2                     ; items: a quadword
+QUI$_BASE_PRIORITY = 4
+QUI$_CONDITION_VECTOR = 11              ; a job's final status, a longword
+QUI$_ENTRY_NUMBER = 15
+QUI$_FILE_SPECIFICATION = 21
+QUI$_JOB_FLAGS = 42                     ; QUI$M_JOB_ flags
+QUI$_JOB_LIMIT = 43
+QUI$_JOB_NAME = 44
+QUI$_JOB_STATUS = 49                    ; QUI$M_JOB_ status bits
+QUI$_LOG_SPECIFICATION = 53
+QUI$_OWNER_UIC = 56
+QUI$_PARAMETER_1 = 58                   ; P1, to PARAMETER_8, 65
+QUI$_PARAMETER_2 = 59
+QUI$_PARAMETER_3 = 60
+QUI$_PARAMETER_4 = 61
+QUI$_PARAMETER_5 = 62
+QUI$_PARAMETER_6 = 63
+QUI$_PARAMETER_7 = 64
+QUI$_PARAMETER_8 = 65
+QUI$_PROTECTION = 68
+QUI$_QUEUE_FLAGS = 69                   ; QUI$M_QUEUE_ flags
+QUI$_QUEUE_NAME = 70
+QUI$_QUEUE_STATUS = 71                  ; QUI$M_QUEUE_ status bits
+QUI$_SEARCH_FLAGS = 76                  ; in: QUI$M_SEARCH_
+QUI$_SEARCH_NAME = 77                   ; in: a queue's or job's name, wildcards with SEARCH_WILDCARD
+QUI$_SEARCH_NUMBER = 78                 ; in: an entry number
+QUI$_SUBMISSION_TIME = 79
+QUI$_UIC = 80
+QUI$_USERNAME = 81
+QUI$_SEARCH_USERNAME = 88               ; in: the user whose entries
+QUI$_JOB_PID = 92                       ; its process, while it runs
+QUI$_SEARCH_JOB_NAME = 104
+QUI$M_SEARCH_ALL_JOBS = ^X1             ; every user's, not only the caller's
+QUI$M_SEARCH_WILDCARD = ^X2
+QUI$M_SEARCH_BATCH = ^X4
+QUI$M_SEARCH_SYMBIONT = ^X8
+QUI$M_SEARCH_THIS_JOB = ^X10            ; the job the caller's process runs
+QUI$M_JOB_LOG_DELETE = ^X400            ; QUI$_JOB_FLAGS
+QUI$M_JOB_LOG_NULL = ^X800
+QUI$M_JOB_LOG_SPOOL = ^X1000
+QUI$M_JOB_NOTIFY = ^X4000
+QUI$M_JOB_RESTART = ^X8000
+QUI$M_JOB_EXECUTING = ^X2               ; QUI$_JOB_STATUS
+QUI$M_JOB_HOLDING = ^X4
+QUI$M_JOB_RETAINED = ^X80
+QUI$M_JOB_STARTING = ^X100
+QUI$M_JOB_TIMED_RELEASE = ^X200
+QUI$M_JOB_PENDING = ^X800
+QUI$M_QUEUE_BATCH = ^X1                 ; QUI$_QUEUE_FLAGS
+QUI$M_QUEUE_GENERIC = ^X200
+QUI$M_QUEUE_IDLE = ^X2                  ; QUI$_QUEUE_STATUS
+QUI$M_QUEUE_PAUSED = ^X10
+QUI$M_QUEUE_PAUSING = ^X20
+QUI$M_QUEUE_STOPPED = ^X1000
+QUI$M_QUEUE_STOPPING = ^X2000
+QUI$M_QUEUE_BUSY = ^X10000
+QUI$M_QUEUE_AVAILABLE = ^X40000
+        .ENDM   $QUIDEF
+
+; $JBCMSGDEF: the job controller's condition values, facility JBC, 4.
+        .MACRO  $JBCMSGDEF
+JBC$_FACILITY = 4
+JBC$_NORMAL = ^X40001                   ; normal successful completion
+JBC$_NOOPER = ^X42892                   ; operation requires OPER privilege
+JBC$_INVQUENAM = ^X4801C                ; invalid queue name
+JBC$_NOPRIV = ^X48022                   ; insufficient privilege or queue protection violation
+JBC$_NOQUESPACE = ^X48032               ; no space in system job queue file
+JBC$_NOSUCHQUE = ^X4803A                ; no such queue
+JBC$_NOSUCHJOB = ^X48042                ; no such job
+JBC$_REFERENCED = ^X48052               ; existing references prevent deletion
+JBC$_STARTED = ^X4805A                  ; queue already started
+JBC$_INVITMCOD = ^X48064                ; invalid item code or option code
+JBC$_INVFUNCOD = ^X4806C                ; invalid function code
+JBC$_JOBQUEDIS = ^X4807A                ; system job queue manager is not running
+JBC$_INVPARLEN = ^X48094                ; invalid parameter length
+JBC$_CREPRCFAL = ^X480B4                ; error creating process for batch job
+JBC$_JOBDELETE = ^X480D4                ; job deleted before execution
+JBC$_JOBABORT = ^X48084                 ; job aborted during execution
+JBC$_SYSFAIL = ^X480F4                  ; system failed during execution
+JBC$_EXECUTING = ^X480FA                ; job executing on queue prevents requested operation
+JBC$_MISREQPAR = ^X4810C                ; missing required parameter
+JBC$_INVPARVAL = ^X48114                ; invalid parameter value
+JBC$_INCQUETYP = ^X4811C                ; inconsistent queue type
+JBC$_JOBQUEENA = ^X4812A                ; system job queue manager is already running
+JBC$_QUENOTSTOP = ^X48182               ; queue must be stopped to perform operation
+JBC$_NOMOREFILE = ^X48192               ; no more files
+JBC$_NOMOREJOB = ^X481A2                ; no more jobs found
+JBC$_NOMOREQUE = ^X481AA                ; no more queues found
+JBC$_NOJOBCTX = ^X481B2                 ; no job context
+JBC$_NOQUECTX = ^X481BA                 ; no queue context
+JBC$_NOSUCHENT = ^X481DA                ; no such entry
+JBC$_NOMOREENT = ^X481E2                ; no more entries found
+JBC$_NOTSUPPORTED = ^X481F4             ; specified item code or function code is not supported
+JBC$_NOTMEANINGFUL = ^X481FB            ; specified item code is no longer meaningful
+JBC$_QEXISTS = ^X4823A                  ; queue already exists in another database
+JBC$_JOBNOTEXEC = ^X4824A               ; specified job is not executing
+JBC$_BUFTOOSMALL = ^X482C0              ; request could not be completely satisfied due to limited buffer size
+        .ENDM   $JBCMSGDEF
 
 ; $PRTDEF: page protection codes, the VAX's: who may read (R) and write (W),
 ; from kernel (K) out to user (U) mode.
@@ -3045,6 +3212,57 @@ LKI$C_LENGTH = 24
         .EXTERNAL SYS$SNDOPR
         CALLS   #2, G^SYS$SNDOPR
         .ENDM   $SNDOPR_S
+
+; The job controller's services (ADR-0051): $SNDJBC asks JOB_CONTROL to
+; make and change queues and jobs, $GETQUI reads them, each an item list
+; of the codes $SJCDEF and $QUIDEF give.
+        .MACRO  $SNDJBC_S EFN=#0, FUNC, NULLARG=#0, ITMLST=0, IOSB=0, ASTADR=0, ASTPRM=#0
+        PUSHL   ASTPRM
+        $PUSHADR ASTADR
+        $PUSHADR IOSB
+        $PUSHADR ITMLST
+        PUSHL   NULLARG
+        PUSHL   FUNC
+        PUSHL   EFN
+        .EXTERNAL SYS$SNDJBC
+        CALLS   #7, G^SYS$SNDJBC
+        .ENDM   $SNDJBC_S
+
+        .MACRO  $SNDJBCW_S EFN=#0, FUNC, NULLARG=#0, ITMLST=0, IOSB=0, ASTADR=0, ASTPRM=#0
+        PUSHL   ASTPRM
+        $PUSHADR ASTADR
+        $PUSHADR IOSB
+        $PUSHADR ITMLST
+        PUSHL   NULLARG
+        PUSHL   FUNC
+        PUSHL   EFN
+        .EXTERNAL SYS$SNDJBCW
+        CALLS   #7, G^SYS$SNDJBCW
+        .ENDM   $SNDJBCW_S
+
+        .MACRO  $GETQUI_S EFN=#0, FUNC, CONTXT=0, ITMLST=0, IOSB=0, ASTADR=0, ASTPRM=#0
+        PUSHL   ASTPRM
+        $PUSHADR ASTADR
+        $PUSHADR IOSB
+        $PUSHADR ITMLST
+        $PUSHADR CONTXT
+        PUSHL   FUNC
+        PUSHL   EFN
+        .EXTERNAL SYS$GETQUI
+        CALLS   #7, G^SYS$GETQUI
+        .ENDM   $GETQUI_S
+
+        .MACRO  $GETQUIW_S EFN=#0, FUNC, CONTXT=0, ITMLST=0, IOSB=0, ASTADR=0, ASTPRM=#0
+        PUSHL   ASTPRM
+        $PUSHADR ASTADR
+        $PUSHADR IOSB
+        $PUSHADR ITMLST
+        $PUSHADR CONTXT
+        PUSHL   FUNC
+        PUSHL   EFN
+        .EXTERNAL SYS$GETQUIW
+        CALLS   #7, G^SYS$GETQUIW
+        .ENDM   $GETQUIW_S
 
         .MACRO  $MOUNT_S ITMLST
         $PUSHADR ITMLST

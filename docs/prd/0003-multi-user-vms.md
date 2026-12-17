@@ -157,7 +157,7 @@ In the executive, for one node: [ADR-0030](../adr/0030-lock-manager-in-the-execu
 
 - A job controller process, `JOB_CONTROL`, keeps the queues in
   `SYS$SYSTEM:QMAN$MASTER.DAT` and takes requests with `$SNDJBC` and
-  `$GETQUI`.
+  `$GETQUI`. Done, the queues in memory for now ([ADR-0051](../adr/0051-batch-jobs-and-the-job-controller.md)).
 - `INITIALIZE/QUEUE/BATCH`, `START/QUEUE`, `STOP/QUEUE`, `DELETE/QUEUE`.
 - `SUBMIT file` runs it in a new batch process under the submitter's
   username, with `SYS$OUTPUT` a log file in `SYS$LOGIN`; `/AFTER`,
@@ -215,7 +215,7 @@ until the hardware or size changes; leave it.
 | 4 | `BIOLM`, `DIOLM` and `BYTLM` charged, resource wait and `$SETRWM`, the I/O counts, `$GETJPI`'s and `SHOW PROCESS/QUOTAS` done ([ADR-0038](../adr/0038-io-quotas-charged-with-the-irp.md)); left: `BUFQUO` (ADR-0019), `ASTLM` (DESIGN-0002 *ASTs*), `TQELM`, `FILLM`, `PRCLM`; requests done before their IRP don't wait for `BIOCNT` (`qio.mar`); no CPU times (`getjpi.mar`, `show.mar`) | *Quotas* |
 | 5 | The lock manager done (step 6, [ADR-0030](../adr/0030-lock-manager-in-the-executive.md), [ADR-0035](../adr/0035-deadlock-search-after-deadlock-wait.md)), and files' access arbitration on it, `$ERASE` of an open file deleting it at its last close (step 7, [ADR-0036](../adr/0036-file-access-arbitration-locks.md)); left: `ENQLM` (step 5), the `$ENQ` and `$DEQ` flags no program uses yet, `DEADLOCK_WAIT` a cell for want of SYSGEN (`locking.b64`, `sysenqdeq.mar`); one file system lock for every volume, its state global, no priority boost (ADR-0020, `f11.mar`, DESIGN-0002 *Files*); one writer a file, no bucket or record locks, until PRD-0008's step 9 (`rms.mar`) | *Lock manager* |
 | 6 | Block `IF`, `ON`, `SET [NO]ON`, `SET VERIFY`, the lexical functions, `OPEN`/`READ`/`WRITE`/`CLOSE` and data lines as `SYS$INPUT` done (step 8); left: an image's data lines go through a mailbox that replaces `SYS$INPUT`, for want of logical names' access modes and RMS on process-permanent files (`dcl/proc.mar`); `F$FAO` has some directives (`dcl/lexical.mar`) | *Command language* |
-| 7 | `$ASCTIM`, `$NUMTIM` (PRD-0004's pilot, `numtim.b64`), `$BINTIM` and the date in `SHOW PROCESS` and `SHOW SYSTEM` done; left: `SHOW TIME` | *Batch and print* |
+| 7 | Done: `$ASCTIM`, `$NUMTIM` (PRD-0004's pilot, `numtim.b64`), `$BINTIM`, the date in `SHOW PROCESS` and `SHOW SYSTEM`, and `SHOW TIME` (step 9, [ADR-0051](../adr/0051-batch-jobs-and-the-job-controller.md)) | *Batch and print* |
 | 8 | Owners and protection done (step 2), version limits, `SET FILE/VERSION_LIMIT` and `SET DIRECTORY/VERSION_LIMIT` ([ADR-0039](../adr/0039-xqp-qio-functions.md)); left: a new file has the default protection, not the process's (`f11wrt.mar`), which `LOGINOUT` sets from the UAF; `$CREATE_DIR` takes no version limit (`rms.mar`) | *Privileges, UICs and protection* |
 | 9 | Done ([ADR-0044](../adr/0044-the-io-database.md)): every device a unit of VMS's I/O database, `IOC$GL_DEVLIST`'s DDBs and their UCBs, which `$ASSIGN`, `$GETDVI`, `$DEVICE_SCAN` and `SHOW DEVICES` search; a disk's `$GETDVI` from its UCB; `BG0:` and the mailboxes seen | Every device listed from its UCB |
 | 39 | Sized for the demo: 15 open files a process (`rms.mar`) and the other per-process tables. All of RAM is PFNs, pool grows to `NPAGEVIR`, and the processes are `MAXPROCESSCNT`'s now. Tracked in `t8y:/exec/capacity` | *Capacity*: ADR-0037 |
@@ -256,6 +256,7 @@ until the hardware or size changes; leave it.
 | 34 | AST routines get their parameter only, not R0, R1, PC and PSL (DESIGN-0002) | When a program reads them |
 | 35 | One route and one interface; no buffer lists, socket options, read and write flags or `IO$M_NOW` on sockets (`tcpip.mar`, `netdriver.mar`, DESIGN-0003, ADR-0024) | PRD-0002's work order; the sockets library will want options and flags |
 | 36 | `LIB$GET_INPUT`'s fixed-length string isn't blank padded (`getinput.mar`); `MDA0:`'s size is `INITIALIZE/SIZE`'s, done | When a caller notices |
+| 46 | Batch done (step 9, [ADR-0051](../adr/0051-batch-jobs-and-the-job-controller.md)); left: the queues in memory, not in `QMAN$MASTER.DAT`, so `SYSTARTUP_VMS.COM` makes `SYS$BATCH` at each boot; batch queues only, no `F$GETQUI`, `/USER`, delta times in `/AFTER` or accounting lines; a queue's owner and protection shown, not checked; no `TYPE` of a running job's log, and RMS doesn't open the null device, `NLA0:`, which `/NOLOG_FILE` sends a job's output to (`jobctl.mar`, `queman.mar`, `dcl/batch.mar`, `t8y:/utils/job-controller`); `LIB$GET_INPUT` and programs that `$QIO` to `SYS$OUTPUT` fail in a batch job, which only RMS reaches (`t8y:/rms/ppf#terminal`) | `QMAN$MASTER.DAT` once the system disk is writable; print with step 10 |
 
 ### Tier 4: scaffolding
 
@@ -359,7 +360,9 @@ Each step ends in something `cargo test -p boot` checks.
    setup in batch.
 9. **Batch.** `JOB_CONTROL`, `$SNDJBC`, `$GETQUI`, the queue commands,
    `SUBMIT`, `SHOW QUEUE`, `SYNCHRONIZE`, `$BRKTHRU` for `/NOTIFY`.
-   *Visible:* `SUBMIT` a procedure, `TYPE` its log.
+   *Visible:* `SUBMIT` a procedure, `TYPE` its log. Done
+   ([ADR-0051](../adr/0051-batch-jobs-and-the-job-controller.md)): the log a process-permanent file that RMS,
+   `LIB$PUT_OUTPUT` and `$PUTMSG` write; `SHOW TIME` and `WAIT` too.
 10. **Print, if the open question says so.** A print symbiont to a file or
     terminal. *Visible:* `PRINT WELCOME.TXT` ends in the queue's output.
 11. **Capacity.** All of RAM as PFNs, capabilities in CNodes made as

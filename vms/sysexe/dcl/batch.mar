@@ -1,0 +1,254 @@
+        .TITLE  BATCH   DCL in a batch job
+        .IDENT  /V0.1/
+;
+; A batch job's process, which JOB_CONTROL makes with its procedure as
+; SYS$INPUT, runs DCL once LOGINOUT has logged its user in
+; (docs/adr/0051-batch-jobs-and-the-job-controller.md). DCL$BATCH asks
+; the job controller for the job, opens its log file, the job's or
+; SYS$LOGIN:name.LOG, and defines SYS$OUTPUT and SYS$ERROR as VMS's DCL
+; does, ESC, NUL, the file's IFI and its name: a process permanent file,
+; which DCL's and its images' output goes to (rms.mar). It sets verify,
+; and the first commands are SYLOGIN.COM, the user's LOGIN.COM, the
+; procedure, with the job's parameters as P1 to P8, then LOGOUT, which
+; ends the log with the job terminated line. DCL$WAIT is WAIT, which
+; batch procedures use to wait for something.
+; One of DCL's modules: ../dcl.mar says how they fit.
+; With /NOLOG_FILE they are the null device, NLA0:, as on VMS.
+; ponytail: no accounting lines after LOGOUT's; parameters past 255 characters of
+; @SYS$INPUT's line are left out.
+;
+        .LIBRARY "lib.mlb"
+        .LIBRARY "starlet.mlb"
+        .LIBRARY "../sysexe.mlb"
+        .LIBRARY "../dcl.mlb"
+        $SSDEF
+        $JPIDEF
+        $QUIDEF
+        $LNMDEF
+        $FABDEF
+        $RABDEF
+        $NAMDEF
+        $DCLDEF
+
+        .EXTERNAL DCL$VERIFY, DCL$PROCESS, DCL$GETVAL, DCL$TOKEN, DCL$DONE
+
+WAITEFN = 23                            ; WAIT's event flag
+
+        .PSECT  DATA, NOEXE, WRT, LONG
+MODEITEM:                               ; $GETJPI's: the process's mode
+        .WORD   4, JPI$_MODE
+        .ADDRESS MODE, 0
+        .LONG   0
+MODE:   .LONG   0
+THISJOB:.LONG   QUI$M_SEARCH_THIS_JOB
+IOSB:   .BLKQ   1
+QUIITEMS:                               ; $GETQUI's: the job this process runs,
+        .WORD   4, QUI$_SEARCH_FLAGS
+        .ADDRESS THISJOB, 0
+        .WORD   39, QUI$_JOB_NAME       ; its name,
+        .ADDRESS JOBNAME, JOBNAMEL
+        .WORD   4, QUI$_JOB_FLAGS       ; flags,
+        .ADDRESS JFLAGS, 0
+        .WORD   255, QUI$_LOG_SPECIFICATION     ; log file
+        .ADDRESS LOG, LOGL
+PARITEMS:                               ; and parameters
+        .WORD   255, QUI$_PARAMETER_1
+        .ADDRESS PARAMS+<0*256>, PARAML+<0*2>
+        .WORD   255, QUI$_PARAMETER_2
+        .ADDRESS PARAMS+<1*256>, PARAML+<1*2>
+        .WORD   255, QUI$_PARAMETER_3
+        .ADDRESS PARAMS+<2*256>, PARAML+<2*2>
+        .WORD   255, QUI$_PARAMETER_4
+        .ADDRESS PARAMS+<3*256>, PARAML+<3*2>
+        .WORD   255, QUI$_PARAMETER_5
+        .ADDRESS PARAMS+<4*256>, PARAML+<4*2>
+        .WORD   255, QUI$_PARAMETER_6
+        .ADDRESS PARAMS+<5*256>, PARAML+<5*2>
+        .WORD   255, QUI$_PARAMETER_7
+        .ADDRESS PARAMS+<6*256>, PARAML+<6*2>
+        .WORD   255, QUI$_PARAMETER_8
+        .ADDRESS PARAMS+<7*256>, PARAML+<7*2>
+        .LONG   0
+JOBNAME:.BLKB   39
+JOBNAMEL:
+        .WORD   0
+JFLAGS: .LONG   0
+LOG:    .BLKB   255
+LOGL:   .WORD   0
+PARAMS: .BLKB   8*256
+PARAML: .BLKW   8
+LOGFAB: $FAB    FNA=LOG, DNA=DEFLOG, FAC=PUT, RAT=CR, NAM=LOGNAM
+LOGRAB: $RAB    FAB=LOGFAB
+LOGNAM: $NAM    RSA=EQV+4, RSS=251
+DEFLOG: .BLKB   64                      ; SYS$LOGIN:name.LOG
+EQVITEM:.WORD   0, LNM$_STRING          ; $CRELNM's: SYS$OUTPUT's and SYS$ERROR's
+        .ADDRESS EQV, 0
+        .LONG   0
+EQV:    .BYTE   27, 0                   ; ESC, NUL, the IFI, then the file's name
+        .WORD   0
+        .BLKB   251
+NULLDEV:.ASCII  "_NLA0:"                ; /NOLOG_FILE's
+OUTNAME:.ASCID  "SYS$OUTPUT"
+ERRNAME:.ASCID  "SYS$ERROR"
+CMDS:   .ASCIC  "@SYS$MANAGER:SYLOGIN"  ; the first commands
+        .ASCIC  "@SYS$LOGIN:LOGIN"
+CMDLINE:.BLKB   256                     ; @SYS$INPUT and the parameters
+        .ASCIC  "LOGOUT"
+        .BYTE   0
+INPUT:  .ASCIC  "@SYS$INPUT"
+V_TIME: .ASCID  "TIME"                  ; WAIT's parameter
+WAITQ:  .BLKQ   1                       ; its time, binary,
+WAITDSC:.LONG   0                       ; and as $BINTIM takes it
+        .ADDRESS WAITBUF
+WAITBUF:.BLKB   40
+
+        .PSECT  CODE, EXE, LONG
+; DCL$BATCH: in a batch job's process, opens the job's log file, as
+; SYS$OUTPUT and SYS$ERROR, sets verify, and makes the first commands.
+; R1 = them, each .ASCIC, a 0 after the last, or 0 in another process,
+; or -1 if the job's details or its log file can't be had, with R0 =
+; why: the job ends with that, before it writes anything. Uses R0-R9.
+DCL$BATCH::
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6, R7, R8, R9>
+        $GETJPIW_S ITMLST=MODEITEM
+        BLBC    R0, 80$
+        CMPL    MODE, #JPI$K_BATCH
+        BNEQ    80$
+        $GETQUIW_S FUNC=#QUI$_DISPLAY_JOB, ITMLST=QUIITEMS, IOSB=IOSB
+        BLBC    R0, 70$
+        MOVL    IOSB, R0
+        BLBC    R0, 70$
+        BITL    #QUI$M_JOB_LOG_NULL, JFLAGS     ; no log: the null device
+        BNEQ    20$
+        BSBW    OPENLOG
+        BLBS    R0, 30$
+70$:    MNEGL   #1, R1                  ; the job ends, with why
+        RSB
+20$:    MOVW    #6, EQVITEM
+        MOVC3   #6, NULLDEV, EQV
+        BSBW    DEFOUT
+30$:    MOVL    #1, DCL$VERIFY
+        BSBW    CMDINPUT
+        MOVAB   CMDS, R1
+        RSB
+80$:    CLRL    R1
+        RSB
+
+; OPENLOG: opens the log file, LOG or SYS$LOGIN:name.LOG, and defines
+; SYS$OUTPUT and SYS$ERROR as it. Uses R0-R5.
+OPENLOG:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5>
+        MOVAB   DEFLOG, R3
+        MOVC3   #10, SYSLOGIN, (R3)
+        MOVZWL  JOBNAMEL, R0
+        MOVC3   R0, JOBNAME, (R3)
+        MOVL    #^A/.LOG/, (R3)+
+        MOVAB   DEFLOG, R0
+        SUBL3   R0, R3, R0
+        MOVB    R0, LOGFAB+FAB$B_DNS
+        MOVB    LOGL, LOGFAB+FAB$B_FNS
+        $CREATE FAB=LOGFAB
+        BLBC    R0, 90$
+        $CONNECT RAB=LOGRAB
+        BLBC    R0, 90$
+        MOVW    LOGFAB+FAB$W_IFI, EQV+2
+        MOVZBL  LOGNAM+NAM$B_RSL, R0
+        ADDW3   #4, R0, EQVITEM
+        BSBW    DEFOUT
+90$:    RSB
+
+; DEFOUT: defines SYS$OUTPUT and SYS$ERROR as EQVITEM says. Uses R0-R1.
+DEFOUT:
+        .JSB_ENTRY
+        $CRELNM_S TABNAM=DCL$PROCESS, LOGNAM=OUTNAME, ITMLST=EQVITEM
+        $CRELNM_S TABNAM=DCL$PROCESS, LOGNAM=ERRNAME, ITMLST=EQVITEM
+        RSB
+
+SYSLOGIN:
+        .ASCII  "SYS$LOGIN:"
+
+; CMDINPUT: makes CMDLINE @SYS$INPUT, then each parameter up to the last
+; there is, in quotes, which keep its case, with its quotes doubled.
+; Uses R0-R9.
+CMDINPUT:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6, R7, R8, R9>
+        MOVC3   #11, INPUT, CMDLINE
+        MOVL    #8, R6                  ; how many: up to the last there is
+10$:    TSTW    PARAML-2[R6]
+        BNEQ    20$
+        SOBGTR  R6, 10$
+20$:    MOVAB   CMDLINE+11, R3          ; where the next goes
+        MOVAB   CMDLINE+256, R9         ; past the most there may be
+        CLRL    R7                      ; which
+30$:    CMPL    R7, R6
+        BGEQU   80$
+        MULL3   #256, R7, R8
+        MOVAB   PARAMS[R8], R1
+        MOVZWL  PARAML[R7], R2
+        SUBL3   R3, R9, R0
+        CMPL    R0, #3                  ; room for blank, quote, quote
+        BLSSU   80$
+        MOVB    #^A/ /, (R3)+
+        MOVB    #34, (R3)+              ; a quote
+40$:    TSTL    R2
+        BEQL    50$
+        SUBL3   R3, R9, R0
+        CMPL    R0, #3
+        BLSSU   50$
+        CMPB    (R1), #34
+        BNEQ    45$
+        MOVB    #34, (R3)+              ; doubled
+45$:    MOVB    (R1)+, (R3)+
+        DECL    R2
+        BRB     40$
+50$:    MOVB    #34, (R3)+
+        INCL    R7
+        BRB     30$
+80$:    MOVAB   CMDLINE+1, R0
+        SUBL3   R0, R3, R0
+        MOVB    R0, CMDLINE
+        MOVC3   #7, LOGOUT, (R3)        ; LOGOUT right after it
+        MOVB    #0, (R3)
+        RSB
+
+LOGOUT: .ASCIC  "LOGOUT"
+
+; DCL$WAIT, WAIT delta-time: waits that long, [dddd-]hh:mm:ss.cc, the
+; parts left out 0, as VMS's DCL takes it. SS$_IVTIME for one that isn't
+; a time.
+DCL$WAIT::
+        .EXCEPTION_ENTRY
+        MOVAB   V_TIME, R1
+        BSBW    DCL$GETVAL
+        MOVL    #SS$_IVTIME, R0
+        CMPL    R8, #32
+        BGTRU   90$
+        MOVAB   WAITBUF, R3
+        CLRL    R0                      ; days?
+5$:     CMPL    R0, R8
+        BGEQU   8$
+        CMPB    DCL$TOKEN[R0], #^A/-/
+        BEQL    9$
+        INCL    R0
+        BRB     5$
+8$:     MOVW    #^A/0 /, (R3)+          ; none: 0
+9$:     CLRL    R0
+10$:    CMPL    R0, R8
+        BGEQU   20$
+        MOVB    DCL$TOKEN[R0], R1
+        CMPB    R1, #^A/-/              ; $BINTIM's blank after the days
+        BNEQ    15$
+        MOVB    #^A/ /, R1
+15$:    MOVB    R1, (R3)+
+        INCL    R0
+        BRB     10$
+20$:    MOVAB   WAITBUF, R0
+        SUBL3   R0, R3, WAITDSC
+        $BINTIM_S TIMBUF=WAITDSC, TIMADR=WAITQ
+        BLBC    R0, 90$
+        $SETIMR_S EFN=#WAITEFN, DAYTIM=WAITQ
+        BLBC    R0, 90$
+        $WAITFR_S EFN=#WAITEFN
+90$:    BRW     DCL$DONE
+
+        .END

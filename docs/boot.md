@@ -143,10 +143,17 @@ compiles.
   console receive interrupt (`TTY$INIT`,
   [ADR-0044](adr/0044-the-io-database.md))
 - adds the mailboxes' device data block, `MBA`, to the I/O database, and
-  makes the operator's mailbox, `MBA2:`, a permanent one, which OPCOM
+  makes two permanent mailboxes: the job controller's, `MBA1:`, which
+  `JOB_CONTROL` will read and where `$SNDJBC` and `$GETQUI` write their
+  requests ([ADR-0051](adr/0051-batch-jobs-and-the-job-controller.md)),
+  and the operator's, `MBA2:`, which OPCOM
   will read and where `$SNDOPR` writes the messages for the operators
   (`MB$INIT`,
   [ADR-0042](adr/0042-opcom-reads-the-operators-mailbox.md))
+- adds the null device, `NLA0:`, whose writes go nowhere and whose
+  reads end at once; a batch job submitted with `/NOLOG_FILE` writes
+  its output there (`NL$INIT`,
+  [ADR-0051](adr/0051-batch-jobs-and-the-job-controller.md))
 - finds the port in the RPB, and adds the network's device data block,
   `BG`, with its template, `BG0:`, offline if there is no port
   (`NET$INIT`); its interrupt, at IPL 21, and the software interrupt it
@@ -243,7 +250,13 @@ interpreter. It is linked high in P1, which tells the executive it is one
   `OPC$OPA0_ENABLE` is `FALSE`, as VMS's `SYLOGICALS.COM` can define
   it, OPCOM leaves the console alone: no banners at boot and no
   messages later. A `DEFINE/SYSTEM/NOLOG OPC$OPA0_ENABLE FALSE` before
-  the `RUN` does it. The ramdisk also holds TCP/IP's two
+  the `RUN` does it. Next, `RUN/DETACHED/PRIORITY=8/PROCESS_NAME=JOB_CONTROL
+  SYS$SYSTEM:JOBCTL` creates the process `JOB_CONTROL`, the job
+  controller, which makes itself `MBA1:`'s owner, so `$SNDJBC` and
+  `$GETQUI` trust only its answers, assigns a channel to `MBA1:` and
+  waits there for requests and for its batch jobs' termination messages
+  ([vms/sysexe/jobctl.mar](../vms/sysexe/jobctl.mar)). It keeps its
+  queues in memory, so it starts with none. The ramdisk also holds TCP/IP's two
   files: the hosts database, `TCPIP$HOST.DAT`, which the first `TCPIP
   SET HOST` or `SHOW HOST` makes, and the saved network configuration,
   `TCPIP$CONFIG.DAT`. So the only hosts a boot knows, and its fixed
@@ -271,7 +284,11 @@ interpreter. It is linked high in P1, which tells the executive it is one
   Each `MOUNT` prints `%MOUNT-I-MOUNTED, label mounted on _DKB0:`. On a
   blank disk the first prints `%SYSTEM-W-NOHOMEBLK` instead, `IF .NOT.
   $STATUS THEN GOTO READY` skips the rest, and the disk stays
-  unmounted. Last, it prints `  The system is up. Press RETURN to log
+  unmounted. At `READY:`, `START/QUEUE/MANAGER` turns the queue manager
+  on and `INITIALIZE/QUEUE/BATCH/START SYS$BATCH` makes the batch queue
+  `SUBMIT` uses by default, started: DCL runs `QUEMAN.EXE` for both,
+  which asks `JOB_CONTROL` with `$SNDJBCW`
+  ([ADR-0051](adr/0051-batch-jobs-and-the-job-controller.md)). Last, it prints `  The system is up. Press RETURN to log
   in.`, since the console shows `Username:` only after a key. Its last
   command is `LOGOUT`, which, with no terminal, prints
   `  SYSTEM       job terminated at  9-OCT-2026 10:00:00.00`, as VMS's STARTUP
@@ -470,9 +487,10 @@ interpreter. It is linked high in P1, which tells the executive it is one
   and free blocks, then the terminals, the console, `OPA0:`, `FTA0:`,
   offline, and the templates `TNA0:` and `VTA0:`, as VMS does: it finds
   them with the `$DEVICE_SCAN` system service, which goes through the I/O
-  database, and asks `$GETDVIW` about each. The mailboxes and the
-  network's devices, which behave like mailboxes, are listed only when
-  named: `SHOW DEVICES MB` lists `MBA2:`. The free blocks are the count in the volume's
+  database, and asks `$GETDVIW` about each. The mailboxes, the
+  network's devices, which behave like mailboxes, and the null device
+  are listed only when named: `SHOW DEVICES MB` lists `MBA1:` and
+  `MBA2:`, and `SHOW DEVICES NLA0` the null device. The free blocks are the count in the volume's
   VCB, which the first `SHOW DEVICES` after `MOUNT` takes from the
   storage bitmap (`FIL$FREEBLOCKS`). `SHOW DEVICES DK` lists only the
   devices whose names start with `DK`.
@@ -490,6 +508,22 @@ interpreter. It is linked high in P1, which tells the executive it is one
   rundown, `EXE$RUNDOWN`, deletes it first. Either kind takes the name,
   base priority, `SYS$INPUT`, `SYS$OUTPUT`, privileges, UIC and I/O
   quotas the other qualifiers give.
+- `SUBMIT file` runs `QUEMAN.EXE`, which asks `JOB_CONTROL` with
+  `$SNDJBCW` for a job on `SYS$BATCH` and prints `Job name (queue
+  SYS$BATCH, entry n) started on SYS$BATCH`. `JOB_CONTROL` creates a
+  process, `BATCH_n`, in batch mode, that runs `LOGINOUT.EXE` with the
+  procedure as its input. `LOGINOUT` asks `$GETQUIW` whose job it is and
+  logs that user in, at the queue's base priority; DCL then creates the log file, `SYS$LOGIN:name.LOG`
+  or `/LOG_FILE`'s, defines `SYS$OUTPUT` and `SYS$ERROR` as it, and runs
+  `SYLOGIN.COM`, `LOGIN.COM` and the procedure with verify on, then
+  `LOGOUT`, whose `job terminated` line ends the log. The process's
+  termination message goes to `MBA1:`: `JOB_CONTROL` then answers
+  `SYNCHRONIZE`, which waits for the job and returns its final status,
+  and starts the next job. `SHOW QUEUE` and `SHOW ENTRY` list the jobs;
+  `SUBMIT/HOLD`, `/AFTER`, `SET ENTRY` and `DELETE/ENTRY` hold, time,
+  release and delete them ([ADR-0051](adr/0051-batch-jobs-and-the-job-controller.md)).
+  `SHOW TIME` prints the date and time, and `WAIT 00:00:05` waits five
+  seconds.
 - A command that fails prints VMS's message for the status, when DCL
   knows it: `DIR DKB0:` looks in `DKB0:[SYSMGR]`, the default directory
   on that disk, and prints `%RMS-E-DNF, directory not found`.

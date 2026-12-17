@@ -31,10 +31,10 @@ note = "dcl.mar names SYS$MANAGER:SYLOGIN"
 [[feature]]
 id = "batch"
 title = "Batch jobs run SYLOGIN.COM and LOGIN.COM before the job"
-status = "todo"
+status = "done"
 milestone = "m1"
 needs = ["/utils/job-controller"]
-note = "PRD-0003 step 9; dcl.mar runs a file SYS$INPUT and logs out"
+note = "dcl/batch.mar, with verify, after opening the log; ADR-0051"
 
 [[feature]]
 id = "lgicmd"

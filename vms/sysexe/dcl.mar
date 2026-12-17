@@ -36,6 +36,9 @@
 ;               lists the devices, those whose names start with name;
 ;               /MOUNTED those with a volume mounted, /FULL a
 ;               paragraph each
+;   SHOW TIME   shows the date and time
+;   SUBMIT, SYNCHRONIZE, START/QUEUE, STOP/QUEUE, SHOW QUEUE, SHOW ENTRY
+;               run QUEMAN.EXE, which asks the job controller
 ;   SHOW PROCESS[/PRIVILEGES], SHOW SYSTEM
 ;               run SHOW.EXE
 ;   SET PROCESS/PRIVILEGES=(priv[,...])
@@ -127,6 +130,8 @@
 ;               writes a procedure's lines as it does them, or not
 ;   WRITE SYS$OUTPUT expression[,...]
 ;               writes the values on the console
+;   WAIT delta-time
+;               waits that long
 ;   OPEN[/READ][/WRITE][/APPEND] name file
 ;               opens a file of any organization as name, for reading by
 ;               default; /WRITE alone makes a new one
@@ -165,7 +170,9 @@
 ; after one that runs an image, up to the next that starts with $, are
 ; the image's SYS$INPUT, and READ SYS$INPUT's. When SYS$INPUT isn't a
 ; terminal, but a file, as STARTUP's is, it runs that as a procedure and
-; logs out. In a subprocess SPAWN made, it runs neither SYLOGIN.COM nor
+; logs out. In a batch job's process it opens the job's log file first,
+; SYS$OUTPUT, and runs SYLOGIN.COM and LOGIN.COM before the job's
+; procedure, with verify set (dcl/batch.mar). In a subprocess SPAWN made, it runs neither SYLOGIN.COM nor
 ; LOGIN.COM but takes its parent's context (DCL$SPAWNED); SPAWN's
 ; command, if there is one, comes first, then the procedure SYS$INPUT
 ; is, if it isn't a terminal, and it logs out without a word. At a
@@ -207,8 +214,8 @@
 ; procedure, IF and ON, pipe.mar PIPE, spawn.mar SPAWN, symbol.mar the
 ; symbols and their commands, expr.mar symbol substitution and
 ; expressions, lexical.mar the lexical functions, file.mar OPEN, READ,
-; WRITE, CLOSE and INQUIRE, message.mar the messages, and cdu.mar the
-; CLD compiler. What they share is global, named DCL$name, and dcl.mlb
+; WRITE, CLOSE and INQUIRE, message.mar the messages, batch.mar a batch
+; job's start, and cdu.mar the CLD compiler. What they share is global, named DCL$name, and dcl.mlb
 ; has their constants.
 ;
         .LIBRARY "lib.mlb"
@@ -226,7 +233,7 @@
 
         .EXTERNAL DCL$TABLES, CLI$$DCL_PARSE, CLI$$RESULT, CLI$$IMAGE
         .EXTERNAL CLI$$ROUTINE, CLI$GET_VALUE, CLI$PRESENT, CLI$$FOREIGN
-        .EXTERNAL DCL$ADD, DCL$ADDCSTR, DCL$ASSIGN, DCL$CLOSE, DCL$DEASSIGN
+        .EXTERNAL DCL$ADD, DCL$ADDCSTR, DCL$ASSIGN, DCL$CLOSE, DCL$DEASSIGN, DCL$BATCH, DCL$WAIT
         .EXTERNAL DCL$DEFINE, DCL$OPEN, DCL$READ, DCL$CRETABLE
         .EXTERNAL DCL$DELSYM, DCL$DO, DCL$ENDPROCS, DCL$EXIT, DCL$EXITPROC
         .EXTERNAL DCL$FINDSYM, DCL$GETPROC, DCL$GOTO, DCL$IF, DCL$NAMESCAN
@@ -341,6 +348,8 @@ ROUTINES:
         .ADDRESS DCL$SPAWN
         .ASCIC  "STOP"
         .ADDRESS STOP
+        .ASCIC  "WAIT"
+        .ADDRESS DCL$WAIT
         .ASCIC  "WRITE"
         .ADDRESS DCL$WRITE
         .BYTE   0
@@ -436,6 +445,14 @@ DCL$PTABVEC::                           ; the process's tables, for CLI$$DCL_PAR
         $DASSGN_S CHAN=CHAN
 5$:     CLRL    CHAN                    ; a file: its commands, then LOGOUT
         MOVAB   BATCH, FIRSTP
+        BSBW    DCL$BATCH               ; a batch job's: its log, then its own
+        TSTL    R1
+        BEQL    8$
+        CMPL    R1, #-1                 ; no log: the job ends with why
+        BNEQ    6$
+        MOVL    #1, ENDING
+        $EXIT_S R0
+6$:     MOVL    R1, FIRSTP
         BRB     8$
 7$:     BSBW    DCL$CTRLYON
 8$:     BSBW    DCL$SPAWNED             ; a subprocess SPAWN made: its context

@@ -1,0 +1,78 @@
+        .TITLE  NLDRIVER NLA0:, the null device
+        .IDENT  /V0.1/
+;
+; NLA0:, the null device, as VMS's NLDRIVER has it: a write takes its
+; bytes and throws them away, a read ends at once with SS$_ENDOFFILE, and
+; any other function does nothing, successfully. A batch job without a
+; log file writes its output there
+; (docs/adr/0051-batch-jobs-and-the-job-controller.md). As on VMS, its
+; class is DC$_MAILBOX, its type DT$_NULL, and it has DEV$M_MBX, so SHOW
+; DEVICES lists it only when it is named, as it does the mailboxes.
+;
+        .LIBRARY "lib.mlb"
+        .LIBRARY "starlet.mlb"
+        $DDBDEF
+        $DDTDEF
+        $UCBDEF
+        $DCDEF
+        $DEVDEF
+        $IODEF
+        $SSDEF
+
+        .EXTERNAL IOC$ALLOCDONE, IOC$REQCOM, IOC$LINK_DDB, IOC$RETURN
+
+NUL = DEV$M_REC!DEV$M_SHR!DEV$M_AVL!DEV$M_MBX!DEV$M_IDV!DEV$M_ODV ; the null device's DEV$ bits, VMS's
+
+        .PSECT  EXEC$DATA, NOEXE, WRT, QUAD
+        DDT     NL$DDT, NL$FDT          ; the null device's driver
+        DDB     NL$AB_NLADDB, NLA, NL$AB_NLA0, NL$DDT ; its controller, which NL$INIT links
+        UCB     NL$AB_NLA0, NL$AB_NLADDB, NL$DDT, DC$_MAILBOX, NUL, 512, TYPE=DT$_NULL, STS=UCB$M_ONLINE ; NLA0:
+
+        .PSECT  $CODE$
+
+; NL$INIT: links the null device's DDB, NLA, on the I/O database, after
+; the mailboxes'. Uses R0 and R1.
+NL$INIT::
+        .JSB_ENTRY
+        MOVAB   NL$AB_NLADDB, R0
+        BSBW    IOC$LINK_DDB
+        RSB
+
+; NL$FDT: the null device's FDT routine. R4 = the current PCB, R5 = its
+; UCB, AP = $QIO's arguments. Completes the request at once: a write's
+; IOSB has SS$_NORMAL and p2, its byte count, a read's SS$_ENDOFFILE,
+; another function's SS$_NORMAL. R0 = SS$_NORMAL, or IOC$ALLOCDONE's
+; failure. IPL$_SYNCH. Uses R0-R3.
+NL$FDT::
+        .JSB_ENTRY  INPUT=<AP>, SCRATCH=<R2, R3>
+        BICL3   #^C63, 12(AP), R2       ; the function, without modifiers
+        MOVL    #SS$_ENDOFFILE, R0
+        CMPL    R2, #IO$_READVBLK
+        BEQL    20$
+        CMPL    R2, #IO$_READLBLK
+        BEQL    20$
+        CMPL    R2, #IO$_READPBLK
+        BEQL    20$
+        CMPL    R2, #IO$_READPROMPT
+        BEQL    20$
+        MOVL    #SS$_NORMAL, R0
+        CMPL    R2, #IO$_WRITEVBLK
+        BEQL    10$
+        CMPL    R2, #IO$_WRITELBLK
+        BEQL    10$
+        CMPL    R2, #IO$_WRITEPBLK
+        BNEQ    20$
+10$:    MOVZWL  32(AP), R1              ; the bytes written, all of them
+        ASHL    #16, R1, R1
+        BISL2   R1, R0
+20$:    PUSHL   R0
+        CLRL    R1
+        BSBW    IOC$ALLOCDONE
+        BLBC    R0, 90$
+        MOVL    (SP)+, R0
+        CLRL    R1
+        BRW     IOC$REQCOM
+90$:    ADDL2   #4, SP
+        RSB
+
+        .END

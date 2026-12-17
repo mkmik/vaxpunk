@@ -23,9 +23,10 @@
         $DEVDEF
         $DDBDEF
         $UCBDEF
+        $LNMDEF
 
         .EXTERNAL F11$GL_VCB, FIL$FREEBLOCKS, FIL$MATCH, FIL$LOCK, FIL$UNLOCK
-        .EXTERNAL IOC$SEARCHDEV, IOC$CVT_DEVNAM, IOC$SCAN_IODB, IOC$GL_DEVLIST
+        .EXTERNAL IOC$SEARCHDEV, IOC$TRNDEVNAM, IOC$CVT_DEVNAM, IOC$SCAN_IODB, IOC$GL_DEVLIST
         .EXTERNAL EXE$PROBER_DSC, EXE$SETEF, EXE$CLREF, SCH$GL_CURPCB
 
 ; What $GETDVI copies of the device, on the kernel stack.
@@ -47,7 +48,8 @@ DV_REFC = 88
 DV_ERRCNT = 92
 DV_VCB = 96                             ; a disk's VCB, or 0
 DV_VALUE = 100                          ; a value item's, for ITEM to return
-DV_K_LENGTH = 104
+DV_PID = 104                            ; UCB$L_PID
+DV_K_LENGTH = 108
 NAMSIZ = 24                             ; a name's room
 
         .PSECT  $CODE$
@@ -71,6 +73,7 @@ SNAP:
         MOVZWL  UCB$W_REFC(R5), DV_REFC(R6)
         MOVZWL  UCB$W_ERRCNT(R5), DV_ERRCNT(R6)
         MOVL    UCB$L_VCB(R5), DV_VCB(R6)
+        MOVL    UCB$L_PID(R5), DV_PID(R6)
         CLRL    DV_PHYLEN(R6)           ; a terminal's physical one:
         CMPB    UCB$B_DEVCLASS(R5), #DC$_TERM
         BNEQ    90$
@@ -89,7 +92,10 @@ SNAP:
 
 ; $GETDVI efn, chan, devnam, itmlst, iosb, astadr, astprm, nullarg:
 ; returns what the item list asks about a device: the one devnam names,
-; translated as $ASSIGN translates it (IOC$SEARCHDEV), or else chan's.
+; translated as $ASSIGN translates it (IOC$TRNDEVNAM), or else chan's.
+; A file's name, or a process-permanent file's logical name, names its
+; device: what follows the colon is ignored, as on VMS, and what comes
+; before it translated again.
 ; Each item is a buffer length and an item code, words, then the
 ; buffer's address and the address of a word for the length returned, or
 ; 0; a longword of 0 ends the list. A value is a longword, a string as
@@ -102,12 +108,14 @@ SNAP:
 ; DVI$_DEVCHAR2, DVI$_DEVCLASS, DVI$_DEVTYPE, DVI$_DEVBUFSIZ,
 ; DVI$_DEVDEPEND, DVI$_DEVDEPEND2 and DVI$_DEVDEPEND3, which are a
 ; terminal's characteristics, as IO$_SENSEMODE gives them, DVI$_UNIT,
-; DVI$_REFCNT, DVI$_ERRCNT, DVI$_STS, DEVCHAR's bits DVI$_AVL, DVI$_MNT,
-; DVI$_ALL and DVI$_SWL, and DVI$_DEVNAM, the device's name, _DDCU:; a
-; mounted volume's, from its VCB: DVI$_VOLNAM, DVI$_FREEBLOCKS
-; (FIL$FREEBLOCKS), DVI$_CLUSTER and DVI$_MOUNTCNT; and a terminal's
-; DVI$_TT_PHYDEVNAM, its physical terminal: a virtual one's line's, none
-; while it is disconnected, any other's itself.
+; DVI$_PID, its owner's, DVI$_REFCNT, DVI$_ERRCNT, DVI$_STS, DEVCHAR's
+; bits DVI$_AVL, DVI$_MNT, DVI$_ALL and DVI$_SWL, and DVI$_DEVNAM, the
+; device's name, _DDCU:; a mounted volume's, from its VCB: DVI$_VOLNAM,
+; DVI$_FREEBLOCKS (FIL$FREEBLOCKS), DVI$_CLUSTER and DVI$_MOUNTCNT; and a
+; terminal's DVI$_TT_PHYDEVNAM, its physical terminal: a virtual one's
+; line's, none while it is disconnected, any other's itself.
+; vaxpunk: the job controller's mailbox, MBA1:, has an owner,
+; JOB_CONTROL, whose answers $SNDJBC and $GETQUI take (vecjbc.mar).
 ; ponytail: done at once, no AST; the items $DVIDEF lists.
         .ENTRY  EXE$GETDVI, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
         MOVL    20(AP), R0              ; the IOSB
@@ -124,7 +132,51 @@ SNAP:
         BEQL    20$
         BSBW    EXE$PROBER_DSC
         BLBC    R0, 80$
+        MOVZWL  (R1), R2                ; translated, a file's name too
+        MOVL    4(R1), R3
+        MOVL    R6, R4                  ; R6, which IOC$TRNDEVNAM uses
+        MOVL    #LNM$C_MAXDEPTH, R8
+10$:    BSBW    IOC$TRNDEVNAM
+        CMPL    R2, #4                  ; a process-permanent file's: its file's
+        BLSSU   12$
+        CMPW    (R3), #^X1B
+        BNEQ    12$
+        ADDL2   #4, R3
+        SUBL2   #4, R2
+        BRB     16$
+12$:    CLRL    R0                      ; to its first colon
+14$:    CMPL    R0, R2
+        BGEQU   18$                     ; none: the device
+        CMPB    (R3)[R0], #^A/:/
+        BEQL    15$
+        INCL    R0
+        BRB     14$
+15$:    BLBS    R1, 18$                 ; a device's own name: that device
+        ADDL3   #1, R0, R5
+        CMPL    R5, R2
+        BGEQU   18$                     ; the colon last: the device
+        MOVL    R0, R2                  ; a file's: its device's, which may be a logical name
+16$:    SOBGTR  R8, 10$
+17$:    MOVL    R4, R6                  ; too deep, or too long
+        MOVL    #SS$_IVDEVNAM, R0
+        BRB     80$
+18$:    CMPL    R0, #31
+        BGTRU   17$
+        MOVL    R4, R6
+        SUBL2   #32, SP                 ; the name with an underscore, which
+        MOVB    #^A/_/, (SP)            ; IOC$SEARCHDEV doesn't translate again
+        CLRL    R1
+19$:    CMPL    R1, R0
+        BGEQU   21$
+        MOVB    (R3)[R1], 1(SP)[R1]
+        INCL    R1
+        BRB     19$
+21$:    INCL    R0
+        PUSHAB  (SP)
+        PUSHL   R0
+        MOVL    SP, R1
         BSBW    IOC$SEARCHDEV
+        ADDL2   #40, SP
         BLBC    R0, 80$
         MOVL    R1, R5
         BRB     30$
@@ -245,6 +297,9 @@ ITEM:
         BEQL    LONG
         MOVL    DV_REFC(R6), R0
         CMPL    R10, #DVI$_REFCNT
+        BEQL    LONG
+        MOVL    DV_PID(R6), R0
+        CMPL    R10, #DVI$_PID
         BEQL    LONG
         MOVL    DV_ERRCNT(R6), R0
         CMPL    R10, #DVI$_ERRCNT

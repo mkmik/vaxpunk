@@ -31,7 +31,7 @@ needs = ["#database", "/utils/loginout"]
 id = "environmental"
 title = "INTERACTIVE, BATCH, NETWORK, LOCAL, DIALUP and REMOTE, by how the process logged in"
 status = "wip"
-note = "LOGINOUT gives INTERACTIVE and LOCAL or REMOTE; no batch, network or dialup logins yet"
+note = "LOGINOUT gives INTERACTIVE and LOCAL or REMOTE, and BATCH to a batch job (ADR-0051); no network or dialup logins yet"
 needs = ["#process-rights"]
 
 [[feature]]

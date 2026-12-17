@@ -29,6 +29,14 @@
 ; username or password: EXE$LOGIN gives it DCL and a copy of its owner's
 ; process logical names, and it keeps the user, privileges and the rest
 ; $CREPRC gave it (docs/adr/0045-spawn-passes-its-context-as-vms-does.md).
+; In a batch job's process, which JOB_CONTROL makes, there is none
+; either: the job's user, which $GETQUI says, logs in, with the rights
+; list BATCH and the user's identifiers and no welcome, if the user's
+; record has the UIC JOB_CONTROL gave the process; DCL then opens the
+; job's log file and runs its procedure
+; (docs/adr/0051-batch-jobs-and-the-job-controller.md).
+; vaxpunk: VMS's job controller logs the job's user in itself, and
+; LOGINOUT asks it with SJC$_BATCH_SERVICE.
 ; It is a known image with CMKRNL for that, as VMS installs it; a login
 ; from SYSUAF.DAT takes a process authorized CMKRNL, as those the
 ; executive and TELNETD make are.
@@ -63,6 +71,7 @@
         $DEVDEF
         $TT2DEF
         $DCDEF
+        $QUIDEF
 
         .EXTERNAL EXE$LOGIN, PUT_LINE, LIB$SIGNAL
 
@@ -97,11 +106,29 @@ UAFDEFLEN = .-UAFDEF
 REC:    .BLKB   UAF$C_LENGTH            ; the user's record
 FAILS:  .LONG   0                       ; its failures, before this login
 SUBARGS:.LONG   1, 0                    ; EXE$LOGIN's in a subprocess: no record
-OWNERITEM:                              ; $GETJPI's: the owner, if it is a subprocess
+OWNERITEM:                              ; $GETJPI's: the owner, if it is a subprocess,
         .WORD   4, JPI$_OWNER
         .ADDRESS OWNER, 0
+        .WORD   4, JPI$_MODE            ; the mode, JPI$K_BATCH for a batch job's,
+        .ADDRESS MODE, 0
+        .WORD   4, JPI$_UIC             ; the UIC, a batch job's user's,
+        .ADDRESS MYUIC, 0
+        .WORD   4, JPI$_PRIB            ; and the base priority, a batch job's queue's
+        .ADDRESS PRIB, 0
         .LONG   0
 OWNER:  .LONG   0
+PRIB:   .LONG   0
+MODE:   .LONG   0
+MYUIC:  .LONG   0
+BATCHJOB:                               ; 1 in a batch job's process
+        .LONG   0
+THISJOB:.LONG   QUI$M_SEARCH_THIS_JOB
+QUIITEMS:                               ; $GETQUI's: the job's user
+        .WORD   4, QUI$_SEARCH_FLAGS
+        .ADDRESS THISJOB, 0
+        .WORD   NAMESIZE, QUI$_USERNAME
+        .ADDRESS NAME, NAMLEN
+        .LONG   0
 CLASSITEM:                              ; $GETDVI's: SYS$INPUT's class
         .WORD   4, DVI$_DEVCLASS
         .ADDRESS DEVCLASS, 0
@@ -222,8 +249,11 @@ MSGLEN: .WORD   0
         .ENTRY  START, ^M<R2, R3, R4, R5, R6>
         $GETJPIW_S ITMLST=OWNERITEM
         TSTL    OWNER
-        BEQL    2$
+        BEQL    1$
         BRW     SUBPROCESS
+1$:     CMPL    MODE, #JPI$K_BATCH
+        BNEQ    2$
+        BRW     BATCH
 2$:     $ASSIGN_S DEVNAM=INPUT, CHAN=CHAN
         BLBC    R0, 90$
         BSBW    ALF
@@ -292,14 +322,52 @@ SUBPROCESS:
 20$:    $EXIT_S #SS$_NORMAL
         RET
 
+; BATCH: in a batch job's process: the job's user, as $GETQUI says,
+; logs in, with BATCH in place of INTERACTIVE, at the queue's base
+; priority, which JOB_CONTROL gave the process, without a terminal or a
+; welcome.
+BATCH:  MOVL    #1, BATCHJOB
+        CLRL    NAMLEN
+        $GETQUIW_S FUNC=#QUI$_DISPLAY_JOB, ITMLST=QUIITEMS, IOSB=IOSB
+        BLBC    R0, 80$
+        MOVL    IOSB, R0
+        BLBC    R0, 80$
+        MOVZWL  NAMLEN, R2
+        BSBW    PADNAME
+        BSBW    FIND
+        BLBC    R0, 5$
+        CMPL    REC+UAF$L_UIC, MYUIC    ; whose UIC JOB_CONTROL gave the process
+        BEQL    10$
+5$:     MOVL    #SS$_NOSUCHID, R0       ; no such user, one DISUSERed, or not the job's
+        BRB     80$
+10$:    $CLOSE  FAB=UAFFAB
+        BSBW    DEFAULTS
+        BLBC    R0, 80$
+        BSBW    RIGHTS
+        MOVB    PRIB, REC+UAF$B_PRI     ; the queue's priority, not the user's, as VMS's
+        $CMKRNL_S ROUTIN=G^EXE$LOGIN, ARGLST=KARGS
+        BLBC    R0, 80$
+        $EXIT_S #SS$_NORMAL
+80$:    MOVL    R0, OWNER               ; the job ends with it
+        PUSHL   R0
+        CALLS   #1, G^LIB$SIGNAL
+        $EXIT_S OWNER
+        RET
+
 ; RIGHTS: REC = the user's record, TERM = the terminal's name. Makes the
-; process's rights list in RLIST: INTERACTIVE, REMOTE or LOCAL, then the
-; identifiers $FIND_HELD finds for the user's UIC, as many as fit. With
-; no rights database, only the first two. Uses R0-R5.
+; process's rights list in RLIST: INTERACTIVE, REMOTE or LOCAL, or BATCH
+; alone in a batch job, then the identifiers $FIND_HELD finds for the
+; user's UIC, as many as fit. With no rights database, only those.
+; Uses R0-R5.
 RIGHTS:
         .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5>
         MOVAQ   RLIST+4, R1
-        MOVL    #KGB$K_INTERACTIVE_ID, (R1)+
+        BLBC    BATCHJOB, 2$
+        MOVL    #KGB$K_BATCH_ID, (R1)+
+        CLRL    (R1)
+        MOVL    #1, RLIST
+        BRB     7$
+2$:     MOVL    #KGB$K_INTERACTIVE_ID, (R1)+
         CLRL    (R1)+
         MOVL    #KGB$K_LOCAL_ID, (R1)
         CMPW    TERM+1, #^A/TN/         ; _TNAn:, a TELNET terminal
@@ -309,7 +377,7 @@ RIGHTS:
 3$:     MOVL    #KGB$K_REMOTE_ID, (R1)
 5$:     CLRL    4(R1)
         MOVL    #2, RLIST
-        MOVL    REC+UAF$L_UIC, HOLDER
+7$:     MOVL    REC+UAF$L_UIC, HOLDER
         CLRL    HOLDER+4
         CLRL    RDBCTX
 10$:    $FIND_HELD_S HOLDER=HOLDER, ID=HELDID, ATTRIB=HELDATR, CONTXT=RDBCTX

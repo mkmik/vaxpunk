@@ -58,8 +58,8 @@ CHAR_ITEMS:                             ; the characteristics
         .ADDRESS DEVCHAR
         .LONG   0
         .LONG   0
-BAD_ITEMS:                              ; DVI$_PID, which it doesn't know
-        .WORD   4, 14
+BAD_ITEMS:                              ; DVI$_OWNUIC, which it doesn't know
+        .WORD   4, 16
         .ADDRESS DEVCHAR
         .LONG   0
         .LONG   0
