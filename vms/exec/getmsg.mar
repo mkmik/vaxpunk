@@ -5,7 +5,7 @@
 ; $GETMSG, as on VMS, so DCL writes %RMS-E-FNF, file not found. VMS finds
 ; a facility's messages in its message file or the image's message
 ; section; here a table in the executive holds the file system's, RMS's,
-; the LBR$ routines' and the few of TCP/IP Services' that the system's programs return. A status it has no text for is VMS's %NONAME-F-NOMSG, Message
+; the LBR$ routines', the job controller's and the few of TCP/IP Services' that the system's programs return. A status it has no text for is VMS's %NONAME-F-NOMSG, Message
 ; number 0000000C, with the status's severity, and SS$_MSGNOTFND.
 ; ponytail: one table, no message files; add them when an image brings
 ; its own facility's messages.
@@ -14,6 +14,7 @@
         .LIBRARY "starlet.mlb"
         $SSDEF
         $RMSDEF
+        $JBCMSGDEF
 
         .PSECT  EXEC$DATA, NOEXE, WRT, QUAD
 SEVERITY:                               ; a severity's letter, by its value
@@ -1712,6 +1713,139 @@ MESSAGES:
         .ASCIC  "LBR"
         .ASCIC  "NOHLPLIBS"
         .ASCIC  "no default help libraries can be opened"
+; The job controller's (facility 4), JOB_CONTROL's and $SNDJBC's (ADR-0051).
+        .LONG   JBC$_NORMAL
+        .ASCIC  "JBC"
+        .ASCIC  "NORMAL"
+        .ASCIC  "normal successful completion"
+        .LONG   JBC$_NOOPER
+        .ASCIC  "JBC"
+        .ASCIC  "NOOPER"
+        .ASCIC  "operation requires OPER privilege"
+        .LONG   JBC$_INVQUENAM
+        .ASCIC  "JBC"
+        .ASCIC  "INVQUENAM"
+        .ASCIC  "invalid queue name"
+        .LONG   JBC$_NOPRIV
+        .ASCIC  "JBC"
+        .ASCIC  "NOPRIV"
+        .ASCIC  "insufficient privilege or queue protection violation"
+        .LONG   JBC$_NOSUCHQUE
+        .ASCIC  "JBC"
+        .ASCIC  "NOSUCHQUE"
+        .ASCIC  "no such queue"
+        .LONG   JBC$_NOSUCHJOB
+        .ASCIC  "JBC"
+        .ASCIC  "NOSUCHJOB"
+        .ASCIC  "no such job"
+        .LONG   JBC$_REFERENCED
+        .ASCIC  "JBC"
+        .ASCIC  "REFERENCED"
+        .ASCIC  "existing references prevent deletion"
+        .LONG   JBC$_STARTED
+        .ASCIC  "JBC"
+        .ASCIC  "STARTED"
+        .ASCIC  "queue already started"
+        .LONG   JBC$_INVITMCOD
+        .ASCIC  "JBC"
+        .ASCIC  "INVITMCOD"
+        .ASCIC  "invalid item code or option code"
+        .LONG   JBC$_INVFUNCOD
+        .ASCIC  "JBC"
+        .ASCIC  "INVFUNCOD"
+        .ASCIC  "invalid function code"
+        .LONG   JBC$_JOBQUEDIS
+        .ASCIC  "JBC"
+        .ASCIC  "JOBQUEDIS"
+        .ASCIC  "system job queue manager is not running"
+        .LONG   JBC$_INVPARLEN
+        .ASCIC  "JBC"
+        .ASCIC  "INVPARLEN"
+        .ASCIC  "invalid parameter length"
+        .LONG   JBC$_CREPRCFAL
+        .ASCIC  "JBC"
+        .ASCIC  "CREPRCFAL"
+        .ASCIC  "error creating process for batch job"
+        .LONG   JBC$_JOBDELETE
+        .ASCIC  "JBC"
+        .ASCIC  "JOBDELETE"
+        .ASCIC  "job deleted before execution"
+        .LONG   JBC$_JOBABORT
+        .ASCIC  "JBC"
+        .ASCIC  "JOBABORT"
+        .ASCIC  "job aborted during execution"
+        .LONG   JBC$_SYSFAIL
+        .ASCIC  "JBC"
+        .ASCIC  "SYSFAIL"
+        .ASCIC  "system failed during execution"
+        .LONG   JBC$_EXECUTING
+        .ASCIC  "JBC"
+        .ASCIC  "EXECUTING"
+        .ASCIC  "job executing on queue prevents requested operation"
+        .LONG   JBC$_MISREQPAR
+        .ASCIC  "JBC"
+        .ASCIC  "MISREQPAR"
+        .ASCIC  "missing required parameter"
+        .LONG   JBC$_INVPARVAL
+        .ASCIC  "JBC"
+        .ASCIC  "INVPARVAL"
+        .ASCIC  "invalid parameter value"
+        .LONG   JBC$_INCQUETYP
+        .ASCIC  "JBC"
+        .ASCIC  "INCQUETYP"
+        .ASCIC  "inconsistent queue type"
+        .LONG   JBC$_JOBQUEENA
+        .ASCIC  "JBC"
+        .ASCIC  "JOBQUEENA"
+        .ASCIC  "system job queue manager is already running"
+        .LONG   JBC$_QUENOTSTOP
+        .ASCIC  "JBC"
+        .ASCIC  "QUENOTSTOP"
+        .ASCIC  "queue must be stopped to perform operation"
+        .LONG   JBC$_NOMOREJOB
+        .ASCIC  "JBC"
+        .ASCIC  "NOMOREJOB"
+        .ASCIC  "no more jobs found"
+        .LONG   JBC$_NOMOREQUE
+        .ASCIC  "JBC"
+        .ASCIC  "NOMOREQUE"
+        .ASCIC  "no more queues found"
+        .LONG   JBC$_NOJOBCTX
+        .ASCIC  "JBC"
+        .ASCIC  "NOJOBCTX"
+        .ASCIC  "no job context"
+        .LONG   JBC$_NOQUECTX
+        .ASCIC  "JBC"
+        .ASCIC  "NOQUECTX"
+        .ASCIC  "no queue context"
+        .LONG   JBC$_NOSUCHENT
+        .ASCIC  "JBC"
+        .ASCIC  "NOSUCHENT"
+        .ASCIC  "no such entry"
+        .LONG   JBC$_NOMOREENT
+        .ASCIC  "JBC"
+        .ASCIC  "NOMOREENT"
+        .ASCIC  "no more entries found"
+        .LONG   JBC$_NOTSUPPORTED
+        .ASCIC  "JBC"
+        .ASCIC  "NOTSUPPORTED"
+        .ASCIC  "specified item code or function code is not supported"
+        .LONG   JBC$_NOTMEANINGFUL
+        .ASCIC  "JBC"
+        .ASCIC  "NOTMEANINGFUL"
+        .ASCIC  "specified item code is no longer meaningful"
+        .LONG   JBC$_QEXISTS
+        .ASCIC  "JBC"
+        .ASCIC  "QEXISTS"
+        .ASCIC  "queue already exists in another database"
+        .LONG   JBC$_JOBNOTEXEC
+        .ASCIC  "JBC"
+        .ASCIC  "JOBNOTEXEC"
+        .ASCIC  "specified job is not executing"
+        .LONG   JBC$_BUFTOOSMALL
+        .ASCIC  "JBC"
+        .ASCIC  "BUFTOOSMALL"
+        .ASCIC  "request could not be completely satisfied due to limited buffer size"
         .LONG   0
 
         .PSECT  $CODE$

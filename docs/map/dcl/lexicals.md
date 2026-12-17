@@ -25,9 +25,9 @@ note = "PRD-0003 step 8"
 [[feature]]
 id = "mode"
 title = "F$MODE() from the process's mode, NETWORK too, not from what SYS$INPUT is"
-status = "todo"
+status = "done"
 needs = ["/exec/processes#modes"]
-note = "lexical.mar: INTERACTIVE for a terminal, BATCH for a file, else OTHER; a network process's input is a file too"
+note = "lexical.mar: JPI$_MODE; ADR-0051"
 
 [[feature]]
 id = "names-files"

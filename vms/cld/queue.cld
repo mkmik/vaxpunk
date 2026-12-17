@@ -1,0 +1,38 @@
+! The queue commands QUEMAN.EXE does, which ask the job controller
+! (docs/adr/0051-batch-jobs-and-the-job-controller.md); INITIALIZE/QUEUE,
+! DELETE/QUEUE, DELETE/ENTRY, STOP/QUEUE, SET ENTRY, SHOW QUEUE and SHOW
+! ENTRY are with their verbs.
+
+! SUBMIT file: a batch job that runs the procedure, on SYS$BATCH unless
+! /QUEUE says. ponytail: one file; no /CPUTIME, /PRINTER, /KEEP,
+! /CHARACTERISTICS or /WSDEFAULT.
+define verb SUBMIT
+	image QUEMAN
+	parameter P1, label=FILE, prompt="File", value(required, type=$infile)
+	qualifier AFTER, value(required)
+	qualifier HOLD
+	qualifier LOG_FILE, value(type=$outfile)
+	qualifier NAME, value(required)
+	qualifier NOTIFY
+	qualifier PARAMETERS, value(required, list)
+	qualifier QUEUE, value(required)
+
+! SYNCHRONIZE [job-name] [/ENTRY=n] [/QUEUE=q]: waits for the job to end.
+define verb SYNCHRONIZE
+	image QUEMAN
+	parameter P1, label=JOB_NAME
+	qualifier ENTRY, value(required)
+	qualifier QUEUE, value(required)
+
+! START/QUEUE q starts a queue, START/QUEUE/MANAGER the queue manager.
+define verb START
+	image QUEMAN
+	parameter P1, label=QUEUE_NAME, prompt="Queue", value(required)
+	qualifier QUEUE, nonnegatable
+	qualifier MANAGER, nonnegatable, syntax=START_MANAGER
+
+define syntax START_MANAGER
+	image QUEMAN
+	noparameters
+	qualifier QUEUE, nonnegatable
+	qualifier MANAGER, nonnegatable, syntax=START_MANAGER

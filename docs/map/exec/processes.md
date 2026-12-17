@@ -87,8 +87,8 @@ note = "lib.mlb: 32 slots, index 0 unused"
 [[feature]]
 id = "modes"
 title = "A process's mode, interactive, batch or network: $CREPRC's PRC$M_BATCH and PRC$M_NETWRK, $GETJPI's JPI$_MODE"
-status = "todo"
-note = "getjpi.mar has no JPI$_MODE; F$MODE() guesses from SYS$INPUT (t8y:/dcl/lexicals#mode)"
+status = "wip"
+note = "PCB$L_MODE, JPI$_MODE: EXE$LOGIN's INTERACTIVE and $CREPRC's PRC$M_BATCH (ADR-0051); no PRC$M_NETWRK"
 
 [[needs]]
 on = "/exec/scheduler"

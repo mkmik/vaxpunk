@@ -1,0 +1,1124 @@
+        .TITLE  QUEMAN  The queue commands
+        .IDENT  /V0.1/
+;
+; DCL's queue commands run this, as VMS's run its QUEMAN; each asks the
+; job controller, JOB_CONTROL, with $SNDJBCW or $GETQUIW
+; (docs/adr/0051-batch-jobs-and-the-job-controller.md), and writes
+; what VMS's does:
+;
+;   SUBMIT file [/QUEUE=q] [/NAME=n] [/[NO]LOG_FILE[=spec]] [/HOLD]
+;          [/AFTER=time] [/NOTIFY] [/PARAMETERS=(p1,...)]
+;   SYNCHRONIZE [job-name] [/ENTRY=n] [/QUEUE=q]
+;   INITIALIZE/QUEUE/BATCH [/START] [/JOB_LIMIT=n] [/BASE_PRIORITY=n] q
+;   START/QUEUE q, START/QUEUE/MANAGER
+;   STOP/QUEUE[/NEXT] q, STOP/QUEUE/MANAGER
+;   DELETE/QUEUE q, DELETE/ENTRY=(n,...)
+;   SET ENTRY n [/HOLD] [/RELEASE] [/NAME=n] [/AFTER=time]
+;   SHOW QUEUE [q] [/FULL] [/ALL_JOBS] [/SUMMARY]
+;   SHOW ENTRY [n] [/FULL] [/USER_NAME=u]
+;
+; SUBMIT finds the file with $PARSE and $SEARCH, .COM by default, and
+; says what became of the job: Job NAME (queue Q, entry N) pending, or
+; started on Q, holding, holding until a time. SYNCHRONIZE waits until
+; the job ends and returns its final status, which it writes unless it
+; is 1. /AFTER takes a time as DCL writes them, dd-MMM-yyyy:hh:mm, a time
+; alone today's, or TODAY or TOMORROW, that day's midnight. A job
+; controller's error is written, %JBC-E-..., and returned as written.
+; vaxpunk: no $ENTRY: an image can't set a DCL symbol yet.
+; ponytail: batch queues only; no /PROTECTION, /OWNER, /CHARACTERISTICS,
+; /FORM, /CPUTIME, /WSDEFAULT; /AFTER without delta times; SHOW
+; QUEUE/FULL without /PARAM; no F$GETQUI (t8y:/utils/job-controller).
+;
+        .LIBRARY "starlet.mlb"
+        .LIBRARY "sysexe.mlb"
+        $SSDEF
+        $RMSDEF
+        $FABDEF
+        $NAMDEF
+        $SJCDEF
+        $QUIDEF
+        $JBCMSGDEF
+        $CLIMSGDEF
+
+        .EXTERNAL PUT_LINE, ID_TEXT
+
+INHIB = ^X10000000                      ; STS$M_INHIB_MSG: written already
+CREJOB = ^X10C1800C                     ; %SUBMIT-F-CREJOB, written
+OPENIN = ^X10C1109C                     ; %SUBMIT-F-OPENIN, written
+SEARCHFAIL = ^X10931238                 ; %DELETE-W-SEARCHFAIL, written
+NOTDELETED = ^X1093137A                 ; %DELETE-E-NOTDELETED, written
+MAXITEMS = 32                           ; a request's items, at most
+
+; ADDTEXT "text": appends text to LINE. Uses R0-R3.
+        .MACRO  ADDTEXT TEXT, ?L
+        .SAVE_PSECT LOCAL_BLOCK
+        .PSECT  $LITERAL$
+L:      .ASCIC  TEXT
+        .RESTORE_PSECT
+        MOVAB   L, R1
+        BSBW    ADDC
+        .ENDM   ADDTEXT
+
+; ITEM code, len, adr[, ret]: adds an item to ITMLST: its code, its
+; buffer's length and address, and where its length goes. Uses R0-R4.
+        .MACRO  ITEM    CODE, LEN, ADR, RET=0
+        MOVL    CODE, R0
+        MOVL    LEN, R1
+        MOVAB   ADR, R2
+        .IF     IDN <RET>, <0>
+        CLRL    R3
+        .IFF
+        MOVAB   RET, R3
+        .ENDC
+        BSBW    ADDITEM
+        .ENDM   ITEM
+
+; VALUE "name", buf, len: CLI$GET_VALUE of name into buf, 255 bytes,
+; its length into the word len. R0 = the CLI's status.
+        .MACRO  VALUE   NAME, BUF, LEN
+        MOVAB   BUF, VALDSC+4
+        MOVL    #255, VALDSC
+        GETVALUE NAME, VALDSC, LEN
+        .ENDM   VALUE
+
+        .PSECT  DATA, NOEXE, WRT, LONG
+ITMPTR: .LONG   0                       ; past ITMLST's last item
+ITMLST: .BLKB   12*MAXITEMS+4           ; a request's items
+IOSB:   .BLKQ   1
+VALDSC: .LONG   0, 0                    ; VALUE's
+VERB:   .BLKB   255                     ; $VERB, or SHOW's or SET's keyword
+VERBL:  .WORD   0
+NAME:   .BLKB   255                     ; a queue's or job's name, or an entry's number
+NAMEL:  .WORD   0
+FILE:   .BLKB   255                     ; SUBMIT's file
+FILEL:  .WORD   0
+QUEUE:  .BLKB   255                     ; /QUEUE's
+QUEUEL: .WORD   0
+JNAME:  .BLKB   255                     ; /NAME's
+JNAMEL: .WORD   0
+LOG:    .BLKB   255                     ; /LOG_FILE's
+LOGL:   .WORD   0
+TIME:   .BLKB   255                     ; /AFTER's
+TIMEL:  .WORD   0
+PARAMS: .BLKB   8*256                   ; /PARAMETERS's, 256 bytes each
+PARAML: .WORD   0
+FAB:    $FAB    FNA=FILE, DNA=DOTCOM, DNS=4, NAM=NAM
+NAM:    $NAM    ESA=EXP, ESS=255, RSA=RES, RSS=255
+DOTCOM: .ASCII  ".COM"
+EXP:    .BLKB   255
+RES:    .BLKB   255
+ZERO:   .LONG   0                       ; an item's value: none
+NUM:    .LONG   0                       ; an item's value: a number
+FLAGS:  .LONG   0                       ; SEARCH_FLAGS's
+AFTERQ: .BLKQ   1                       ; /AFTER's time
+ONEDAY: .LONG   ^X2A69C000, ^XC9        ; a day, in 100 ns units
+MIDNIGHT:                               ; today's
+        .ASCID  "-- 00:00"
+TIMDSC: .LONG   0                       ; /AFTER's, as $BINTIM takes it
+        .ADDRESS TIMBUF
+TIMBUF: .BLKB   260
+STAR:   .ASCII  "*"
+WILDNAME:                               ; 1: SHOW QUEUE's name has a wildcard
+        .LONG   0
+FULL:   .LONG   0                       ; 1: /FULL
+ALL:    .LONG   0                       ; 1: /ALL_JOBS
+SUMMARY:.LONG   0                       ; 1: /SUMMARY
+COUNTS: .BLKL   4                       ; /SUMMARY's: executing, pending, timed release, holding
+NJOBS:  .LONG   0                       ; jobs shown, of a queue or of SHOW ENTRY
+; What $GETQUI says of a queue or a job.
+QNAME:  .BLKB   32
+QNAMEL: .WORD   0
+QSTS:   .LONG   0
+QPRI:   .LONG   0
+QLIMIT: .LONG   0
+QOWNER: .LONG   0
+QPROT:  .LONG   0
+ENTRY:  .LONG   0
+JOBNAME:.BLKB   40
+JOBNAMEL:
+        .WORD   0
+USER:   .BLKB   12
+USERL:  .WORD   0
+JSTS:   .LONG   0
+JFLAGS: .LONG   0
+FINAL:  .LONG   0
+AFTER:  .BLKQ   1
+SUBMIT: .BLKQ   1
+JLOG:   .BLKB   255
+JLOGL:  .WORD   0
+JFILE:  .BLKB   255
+JFILEL: .WORD   0
+; Making a line.
+LINE:   .BLKB   256                     ; .ASCIC
+CHAR:   .BLKB   1
+DIGITS: .BLKB   12
+TDSC:   .LONG   23                      ; $ASCTIM's
+        .ADDRESS TBUF
+TBUF:   .BLKB   23
+GMDSC:  .LONG   255                     ; $GETMSG's
+        .ADDRESS GMBUF
+GMBUF:  .BLKB   255
+GMLEN:  .WORD   0
+IDBUF:  .BLKB   48                      ; ID_TEXT's
+CATS:   .ASCII  "SOGW"                  ; a queue's protection: the categories,
+QLETTERS:                               ; and what each may do, by its bit
+        .ASCII  "RSMD"
+STATES: .LONG   QUI$M_QUEUE_STOPPED     ; a queue's states, as SHOW QUEUE writes them
+        .ASCIC  "stopped"
+        .LONG   QUI$M_QUEUE_PAUSED
+        .ASCIC  "paused"
+        .LONG   QUI$M_QUEUE_IDLE
+        .ASCIC  "idle"
+        .LONG   QUI$M_QUEUE_BUSY
+        .ASCIC  "busy"
+        .LONG   0
+        .ASCIC  "available"
+
+        .PSECT  CODE, EXE, LONG
+; START: the command, by $VERB's first letters, or SHOW's or SET's
+; keyword. R0 = its status.
+        .ENTRY  START, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        VALUE   "$VERB", VERB, VERBL
+        CMPW    VERB, #^A/SU/
+        BNEQ    5$
+        CALLS   #0, DOSUBMIT
+        RET
+5$:     CMPW    VERB, #^A/SY/
+        BNEQ    10$
+        CALLS   #0, DOSYNC
+        RET
+10$:    CMPW    VERB, #^A/IN/
+        BNEQ    15$
+        CALLS   #0, DOINIT
+        RET
+15$:    CMPW    VERB, #^A/DE/
+        BNEQ    20$
+        CALLS   #0, DODELETE
+        RET
+20$:    CMPL    VERB, #^A/STAR/
+        BNEQ    25$
+        CALLS   #0, DOSTART
+        RET
+25$:    CMPL    VERB, #^A/STOP/
+        BNEQ    30$
+        CALLS   #0, DOSTOP
+        RET
+30$:    CMPW    VERB, #^A/SE/
+        BNEQ    35$
+        CALLS   #0, DOSET
+        RET
+35$:    VALUE   "OPTION", VERB, VERBL   ; SHOW
+        CMPB    VERB, #^A/Q/
+        BNEQ    40$
+        CALLS   #0, SHOWQ
+        RET
+40$:    CALLS   #0, SHOWE
+        RET
+
+; DOSUBMIT: SUBMIT file: a job that runs it.
+        .ENTRY  DOSUBMIT, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        VALUE   "FILE", FILE, FILEL
+        MOVB    FILEL, FAB+FAB$B_FNS
+        $PARSE  FAB=FAB
+        BLBC    R0, 5$
+        $SEARCH FAB=FAB
+        BLBS    R0, 10$
+5$:     MOVL    R0, R6                  ; %SUBMIT-F-OPENIN
+        ADDTEXT "%SUBMIT-F-OPENIN, error opening "
+        MOVAB   EXP, R1
+        MOVZBL  NAM+NAM$B_ESL, R2
+        BNEQ    7$
+        MOVAB   FILE, R1
+        MOVZWL  FILEL, R2
+7$:     BSBW    ADDS
+        ADDTEXT " as input"
+        BSBW    SAY
+        MOVL    R6, R1
+        BSBW    SUBMSG
+        MOVL    #OPENIN, R0
+        RET
+10$:    BSBW    NEWLIST
+        MOVZBL  NAM+NAM$B_RSL, R6
+        ITEM    #SJC$_FILE_SPECIFICATION, R6, RES
+        PRESENT "QUEUE"
+        BLBC    R0, 15$
+        VALUE   "QUEUE", QUEUE, QUEUEL
+        MOVZWL  QUEUEL, R6
+        ITEM    #SJC$_QUEUE, R6, QUEUE
+15$:    PRESENT "NAME"
+        BLBC    R0, 20$
+        VALUE   "NAME", JNAME, JNAMEL
+        MOVZWL  JNAMEL, R6
+        ITEM    #SJC$_JOB_NAME, R6, JNAME
+20$:    PRESENT "LOG_FILE"
+        CMPL    R0, #CLI$_NEGATED
+        BNEQ    22$
+        ITEM    #SJC$_NO_LOG_SPECIFICATION, #0, ZERO
+        BRB     25$
+22$:    BLBC    R0, 25$
+        VALUE   "LOG_FILE", LOG, LOGL
+        BLBC    R0, 25$
+        MOVZWL  LOGL, R6
+        ITEM    #SJC$_LOG_SPECIFICATION, R6, LOG
+25$:    PRESENT "HOLD"
+        BLBC    R0, 30$
+        ITEM    #SJC$_HOLD, #0, ZERO
+30$:    PRESENT "NOTIFY"
+        BLBC    R0, 35$
+        ITEM    #SJC$_NOTIFY, #0, ZERO
+35$:    PRESENT "AFTER"
+        BLBC    R0, 40$
+        BSBW    AFTERTIME
+        BLBS    R0, 37$
+        RET
+37$:    ITEM    #SJC$_AFTER_TIME, #8, AFTERQ
+40$:    MOVL    #SJC$_PARAMETER_1, R7   ; P1 to P8
+        MOVAB   PARAMS, R8
+45$:    MOVL    R8, VALDSC+4
+        MOVL    #255, VALDSC
+        GETVALUE "PARAMETERS", VALDSC, PARAML
+        BLBC    R0, 50$
+        MOVZWL  PARAML, R6
+        ITEM    R7, R6, (R8)
+        ADDL2   #256, R8
+        AOBLEQ  #SJC$_PARAMETER_8, R7, 45$
+50$:    ITEM    #SJC$_ENTRY_NUMBER_OUTPUT, #4, ENTRY
+        MOVL    #SJC$_ENTER_FILE, R0
+        BSBW    SNDJBC
+        BLBS    R0, 60$
+        MOVL    R0, R6                  ; %SUBMIT-F-CREJOB
+        ADDTEXT "%SUBMIT-F-CREJOB, error creating job"
+        BSBW    SAY
+        MOVL    R6, R1
+        BSBW    SUBMSG
+        MOVL    #CREJOB, R0
+        RET
+60$:    BSBW    NEWLIST                 ; what became of it
+        ITEM    #QUI$_SEARCH_NUMBER, #4, ENTRY
+        BSBW    JOBITEMS
+        MOVL    #QUI$_DISPLAY_ENTRY, R0
+        BSBW    GETQUI
+        BLBC    R0, 90$
+        ADDTEXT "Job "
+        MOVAB   JOBNAME, R1
+        MOVZWL  JOBNAMEL, R2
+        BSBW    ADDS
+        ADDTEXT " (queue "
+        MOVAB   QNAME, R1
+        MOVZWL  QNAMEL, R2
+        BSBW    ADDS
+        ADDTEXT ", entry "
+        MOVL    ENTRY, R1
+        CLRL    R3
+        BSBW    ADDDEC
+        ADDTEXT ") "
+        CMPL    JSTS, #QUI$M_JOB_EXECUTING
+        BNEQ    65$
+        ADDTEXT "started on "
+        MOVAB   QNAME, R1
+        MOVZWL  QNAMEL, R2
+        BSBW    ADDS
+        BRB     80$
+65$:    CMPL    JSTS, #QUI$M_JOB_PENDING
+        BNEQ    70$
+        ADDTEXT "pending"
+        BSBW    SAY
+        BITL    #QUI$M_QUEUE_STOPPED, QSTS
+        BEQL    85$
+        ADDTEXT "     pending status caused by queue stopped state"
+        BRB     80$
+70$:    ADDTEXT "holding"
+        CMPL    JSTS, #QUI$M_JOB_TIMED_RELEASE
+        BNEQ    80$
+        ADDTEXT " until "
+        MOVAQ   AFTER, R1
+        MOVL    #17, R2                 ; to the minute
+        BSBW    ADDTIME
+80$:    BSBW    SAY
+85$:    MOVL    #SS$_NORMAL!INHIB, R0
+90$:    RET
+
+; AFTERTIME: AFTERQ = /AFTER's time, as DCL writes times:
+; dd-MMM-yyyy:hh:mm:ss.cc, the parts left out as $BINTIM leaves them, a
+; time alone today's; or TODAY or TOMORROW, that day's midnight. R0 =
+; SS$_NORMAL, $BINTIM's SS$_IVTIME, or the CLI's error. Uses R0-R6.
+AFTERTIME:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6>
+        VALUE   "AFTER", TIME, TIMEL
+        BLBC    R0, 90$
+        MOVZWL  TIMEL, R6
+        CMPL    R6, #5
+        BNEQ    10$
+        CMPL    TIME, #^A/TODA/
+        BNEQ    10$
+        $BINTIM_S TIMBUF=MIDNIGHT, TIMADR=AFTERQ
+        RSB
+10$:    CMPL    R6, #8
+        BNEQ    20$
+        CMPL    TIME+4, #^A/RROW/
+        BNEQ    20$
+        $BINTIM_S TIMBUF=MIDNIGHT, TIMADR=AFTERQ
+        BLBC    R0, 90$
+        EVAX_LDQ R0, AFTERQ
+        EVAX_LDQ R1, ONEDAY
+        EVAX_ADDQ R0, R1, R0
+        EVAX_STQ R0, AFTERQ
+        MOVL    #SS$_NORMAL, R0
+        RSB
+20$:    CLRL    R5                      ; has it a date?
+        CLRL    R4
+21$:    CMPL    R4, R6
+        BGEQU   23$
+        CMPB    TIME[R4], #^A/-/
+        BNEQ    22$
+        MOVL    #1, R5
+22$:    INCL    R4
+        BRB     21$
+23$:    MOVAB   TIMBUF, R3
+        TSTL    R5
+        BNEQ    24$
+        MOVB    #^A/-/, (R3)+           ; a time alone: today's
+        MOVB    #^A/-/, (R3)+
+        MOVB    #^A/ /, (R3)+
+24$:    CLRL    R4
+25$:    CMPL    R4, R6
+        BGEQU   28$
+        MOVB    TIME[R4], R0
+        CMPB    R0, #^A/ /              ; a blank after the date already
+        BNEQ    255$
+        CLRL    R5
+255$:   CMPB    R0, #58                 ; a colon
+        BNEQ    26$
+        BLBC    R5, 26$
+        CLRL    R5                      ; the colon after the date: a blank
+        MOVB    #^A/ /, R0
+26$:    MOVB    R0, (R3)+
+        INCL    R4
+        BRB     25$
+28$:    MOVAB   TIMBUF, R0
+        SUBL3   R0, R3, TIMDSC
+        $BINTIM_S TIMBUF=TIMDSC, TIMADR=AFTERQ
+90$:    RSB
+
+; DOSYNC: SYNCHRONIZE [job-name] [/ENTRY=n]: waits for the job, and
+; returns its final status, written unless it is 1.
+        .ENTRY  DOSYNC, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        BSBW    NEWLIST
+        PRESENT "ENTRY"
+        BLBC    R0, 10$
+        VALUE   "ENTRY", NAME, NAMEL
+        BSBW    NUMBER
+        ITEM    #SJC$_ENTRY_NUMBER, #4, NUM
+        BRB     20$
+10$:    VALUE   "JOB_NAME", NAME, NAMEL
+        BLBC    R0, 20$
+        MOVZWL  NAMEL, R6
+        ITEM    #SJC$_JOB_NAME, R6, NAME
+20$:    BSBW    QUEUEOPT
+        ITEM    #SJC$_JOB_STATUS_OUTPUT, #4, FINAL
+        MOVL    #SJC$_SYNCHRONIZE_JOB, R0
+        BSBW    SNDJBC
+        BLBS    R0, 30$
+        BSBW    FAIL
+        RET
+30$:    MOVL    FINAL, R0
+        BICL3   #^XF0000000, R0, R1
+        CMPL    R1, #1
+        BEQL    90$
+        BSBW    FAIL
+        RET
+90$:    RET
+
+; QUEUEOPT: /QUEUE's item, if it is there.
+QUEUEOPT:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6>
+        PRESENT "QUEUE"
+        BLBC    R0, 90$
+        VALUE   "QUEUE", QUEUE, QUEUEL
+        MOVZWL  QUEUEL, R6
+        ITEM    #SJC$_QUEUE, R6, QUEUE
+90$:    RSB
+
+; DOINIT: INITIALIZE/QUEUE/BATCH q: makes the queue, or changes it.
+        .ENTRY  DOINIT, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        BSBW    NEWLIST
+        VALUE   "QUEUE_NAME", NAME, NAMEL
+        BSBW    QUEUEITEM
+        PRESENT "BATCH"
+        BLBC    R0, 10$
+        ITEM    #SJC$_BATCH, #0, ZERO
+10$:    PRESENT "START"
+        BLBC    R0, 20$
+        ITEM    #SJC$_CREATE_START, #0, ZERO
+20$:    PRESENT "JOB_LIMIT"
+        BLBC    R0, 30$
+        VALUE   "JOB_LIMIT", NAME, NAMEL
+        BSBW    NUMBER
+        ITEM    #SJC$_JOB_LIMIT, #4, NUM
+30$:    PRESENT "BASE_PRIORITY"
+        BLBC    R0, 40$
+        VALUE   "BASE_PRIORITY", NAME, NAMEL
+        BSBW    NUMBER
+        MOVL    NUM, FLAGS
+        ITEM    #SJC$_BASE_PRIORITY, #4, FLAGS
+40$:    MOVL    #SJC$_CREATE_QUEUE, R0
+        BSBW    QUEUEFUNC
+        RET
+
+; DOSTART: START/QUEUE q, or START/QUEUE/MANAGER.
+        .ENTRY  DOSTART, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        BSBW    NEWLIST
+        PRESENT "MANAGER"
+        BLBC    R0, 10$
+        MOVL    #SJC$_START_QUEUE_MANAGER, R0
+        BSBW    QUEUEFUNC
+        RET
+10$:    VALUE   "QUEUE_NAME", NAME, NAMEL
+        BSBW    QUEUEITEM
+        MOVL    #SJC$_START_QUEUE, R0
+        BSBW    QUEUEFUNC
+        RET
+
+; DOSTOP: STOP/QUEUE q, which pauses it, STOP/QUEUE/NEXT q, which stops
+; it once its jobs end, or STOP/QUEUE/MANAGER.
+        .ENTRY  DOSTOP, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        BSBW    NEWLIST
+        PRESENT "MANAGER"
+        BLBC    R0, 10$
+        MOVL    #SJC$_STOP_QUEUE_MANAGER, R0
+        BSBW    QUEUEFUNC
+        RET
+10$:    VALUE   "QUEUE_NAME", NAME, NAMEL
+        BSBW    QUEUEITEM
+        PRESENT "NEXT"
+        MOVL    #SJC$_PAUSE_QUEUE, R1
+        BLBC    R0, 20$
+        MOVL    #SJC$_STOP_QUEUE, R1
+20$:    MOVL    R1, R0
+        BSBW    QUEUEFUNC
+        RET
+
+; QUEUEFUNC: R0 = a function: $SNDJBC with ITMLST. R0 = its status,
+; written if it is an error.
+QUEUEFUNC:
+        .JSB_ENTRY
+        BSBW    SNDJBC
+        BLBS    R0, 90$
+        BSBW    FAIL
+90$:    RSB
+
+; QUEUEITEM: NAME = a queue's name: QUEUE's item, without its colon.
+QUEUEITEM:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6>
+        MOVZWL  NAMEL, R6
+        BEQL    10$
+        CMPB    NAME-1[R6], #58         ; a colon
+        BNEQ    10$
+        DECL    R6
+10$:    ITEM    #SJC$_QUEUE, R6, NAME
+        RSB
+
+; FAIL: R0 = an error, which it writes and returns, as written.
+FAIL:
+        .JSB_ENTRY
+        MOVL    R0, R6
+        $GETMSG_S MSGID=R6, MSGLEN=GMLEN, BUFADR=GMDSC
+        MOVAB   GMBUF, R1
+        MOVZWL  GMLEN, R2
+        BSBW    ADDS
+        BSBW    SAY
+        BISL3   #INHIB, R6, R0
+        RSB
+
+; DODELETE: DELETE/ENTRY=(n,...), each job, or DELETE/QUEUE q.
+        .ENTRY  DODELETE, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        PRESENT "ENTRY"
+        BLBS    R0, 10$
+        BSBW    NEWLIST
+        VALUE   "QUEUE_NAME", NAME, NAMEL
+        BSBW    QUEUEITEM
+        MOVL    #SJC$_DELETE_QUEUE, R0
+        BSBW    SNDJBC
+        BLBS    R0, 90$
+        MOVL    R0, R6
+        CMPL    R0, #JBC$_NOSUCHQUE
+        BNEQ    5$
+        ADDTEXT "%DELETE-W-SEARCHFAIL, error searching for "
+        MOVL    #SEARCHFAIL, R7
+        BRB     40$
+5$:     ADDTEXT "%DELETE-E-NOTDELETED, error deleting "
+        MOVL    #NOTDELETED, R7
+        BRB     40$
+10$:    MOVL    #SS$_NORMAL, R7
+20$:    VALUE   "ENTRY", NAME, NAMEL
+        BLBC    R0, 80$
+        BSBW    NEWLIST
+        BSBW    NUMBER
+        ITEM    #SJC$_ENTRY_NUMBER, #4, NUM
+        MOVL    #SJC$_DELETE_JOB, R0
+        BSBW    SNDJBC
+        BLBS    R0, 20$
+        MOVL    R0, R6
+        ADDTEXT "%DELETE-E-NOTDELETED, error deleting "
+        BSBW    ADDNAME
+        BSBW    SAY
+        MOVL    R6, R1
+        BSBW    SUBMSG
+        MOVL    #NOTDELETED, R7
+        BRB     20$
+40$:    BSBW    ADDNAME
+        BSBW    SAY
+        MOVL    R6, R1
+        BSBW    SUBMSG
+80$:    MOVL    R7, R0
+90$:    RET
+
+; ADDNAME: appends NAME. Uses R0-R3.
+ADDNAME:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+        MOVAB   NAME, R1
+        MOVZWL  NAMEL, R2
+        BRW     ADDS
+
+; DOSET: SET ENTRY n: holds it, releases it, renames it or gives it a
+; time.
+        .ENTRY  DOSET, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        BSBW    NEWLIST
+        VALUE   "ENTRY", NAME, NAMEL
+        BSBW    NUMBER
+        ITEM    #SJC$_ENTRY_NUMBER, #4, NUM
+        PRESENT "HOLD"
+        BLBC    R0, 10$
+        ITEM    #SJC$_HOLD, #0, ZERO
+10$:    PRESENT "RELEASE"
+        BLBC    R0, 20$
+        ITEM    #SJC$_NO_HOLD, #0, ZERO
+20$:    PRESENT "NAME"
+        BLBC    R0, 30$
+        VALUE   "NAME", JNAME, JNAMEL
+        MOVZWL  JNAMEL, R6
+        ITEM    #SJC$_JOB_NAME, R6, JNAME
+30$:    PRESENT "AFTER"
+        BLBC    R0, 40$
+        BSBW    AFTERTIME
+        BLBS    R0, 35$
+        RET
+35$:    ITEM    #SJC$_AFTER_TIME, #8, AFTERQ
+40$:    MOVL    #SJC$_ALTER_JOB, R0
+        BSBW    QUEUEFUNC
+        RET
+
+; SHOWQ: SHOW QUEUE [q]: each queue q names, * by default, and its jobs,
+; the user's unless /ALL_JOBS.
+        .ENTRY  SHOWQ, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        BSBW    OPTIONS
+        PRESENT "SUMMARY"
+        BICL3   #^C1, R0, SUMMARY
+        BSBW    NEWLIST
+        MOVL    #QUI$_CANCEL_OPERATION, R0
+        BSBW    GETQUI
+        VALUE   "QUEUE_NAME", NAME, NAMEL
+        BLBS    R0, 5$
+        MOVB    STAR, NAME
+        MOVW    #1, NAMEL
+5$:     MOVZWL  NAMEL, R6               ; without its colon
+        CMPB    NAME-1[R6], #58
+        BNEQ    7$
+        DECW    NAMEL
+7$:     CLRL    WILDNAME                ; a wildcard?
+        MOVZWL  NAMEL, R6
+        BEQL    10$
+8$:     CMPB    NAME-1[R6], #^A/*/
+        BEQL    9$
+        CMPB    NAME-1[R6], #^A/%/
+        BNEQ    85$
+9$:     MOVL    #1, WILDNAME
+85$:    SOBGTR  R6, 8$
+10$:    BSBW    NEWLIST                 ; the next queue
+        MOVZWL  NAMEL, R6
+        ITEM    #QUI$_SEARCH_NAME, R6, NAME
+        BSBW    QUEUEITEMS
+        MOVL    #QUI$_DISPLAY_QUEUE, R0
+        BSBW    GETQUI
+        CMPL    R0, #JBC$_NOMOREQUE
+        BEQL    80$
+        BLBS    R0, 20$
+        BSBW    FAIL
+        RET
+20$:    BSBW    QUEUELINE
+        BSBW    QUEUEJOBS
+        BLBS    WILDNAME, 10$
+80$:    MOVL    #SS$_NORMAL, R0
+        RET
+
+; OPTIONS: FULL and ALL, from /FULL and /ALL_JOBS.
+OPTIONS:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5>
+        PRESENT "FULL"
+        BICL3   #^C1, R0, FULL
+        PRESENT "ALL_JOBS"
+        BICL3   #^C1, R0, ALL
+        RSB
+
+; QUEUEITEMS: the items of a queue SHOW writes.
+QUEUEITEMS:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4>
+        ITEM    #QUI$_QUEUE_NAME, #31, QNAME, QNAMEL
+        ITEM    #QUI$_QUEUE_STATUS, #4, QSTS
+        ITEM    #QUI$_BASE_PRIORITY, #4, QPRI
+        ITEM    #QUI$_JOB_LIMIT, #4, QLIMIT
+        ITEM    #QUI$_OWNER_UIC, #4, QOWNER
+        ITEM    #QUI$_PROTECTION, #4, QPROT
+        RSB
+
+; JOBITEMS: the items of a job SHOW writes, and its queue's.
+JOBITEMS:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4>
+        ITEM    #QUI$_ENTRY_NUMBER, #4, ENTRY
+        ITEM    #QUI$_JOB_NAME, #39, JOBNAME, JOBNAMEL
+        ITEM    #QUI$_USERNAME, #12, USER, USERL
+        ITEM    #QUI$_JOB_STATUS, #4, JSTS
+        ITEM    #QUI$_JOB_FLAGS, #4, JFLAGS
+        ITEM    #QUI$_AFTER_TIME, #8, AFTER
+        ITEM    #QUI$_SUBMISSION_TIME, #8, SUBMIT
+        ITEM    #QUI$_LOG_SPECIFICATION, #255, JLOG, JLOGL
+        ITEM    #QUI$_FILE_SPECIFICATION, #255, JFILE, JFILEL
+        ITEM    #QUI$_QUEUE_NAME, #31, QNAME, QNAMEL
+        ITEM    #QUI$_QUEUE_STATUS, #4, QSTS
+        RSB
+
+; QUEUELINE: writes the queue's line, Batch queue Q, state, and with
+; FULL its attributes. Uses R0-R7.
+QUEUELINE:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6, R7>
+        ADDTEXT "Batch queue "
+        MOVAB   QNAME, R1
+        MOVZWL  QNAMEL, R2
+        BSBW    ADDS
+        ADDTEXT ", "
+        BSBW    ADDSTATE
+        BSBW    SAY
+        BLBC    FULL, 90$
+        ADDTEXT "  /BASE_PRIORITY="
+        MOVL    QPRI, R1
+        CLRL    R3
+        BSBW    ADDDEC
+        ADDTEXT " /JOB_LIMIT="
+        MOVL    QLIMIT, R1
+        CLRL    R3
+        BSBW    ADDDEC
+        ADDTEXT " /OWNER="
+        PUSHAB  IDBUF
+        PUSHL   QOWNER
+        CALLS   #2, G^ID_TEXT
+        MOVL    R0, R2
+        MOVAB   IDBUF, R1
+        BSBW    ADDS
+        ADDTEXT " /PROTECTION=("
+        MOVL    QPROT, R6               ; a category's bits: set, denied
+        CLRL    R7
+10$:    TSTL    R7
+        BEQL    15$
+        MOVZBL  #44, R0                 ; a comma
+        BSBW    ADDCHAR
+15$:    MOVZBL  CATS[R7], R0
+        BSBW    ADDCHAR
+        CLRL    R5                      ; the bit
+        CLRL    R4                      ; letters so far
+20$:    BBS     R5, R6, 30$
+        TSTL    R4
+        BNEQ    25$
+        MOVZBL  #58, R0                 ; a colon
+        BSBW    ADDCHAR
+25$:    MOVZBL  QLETTERS[R5], R0
+        BSBW    ADDCHAR
+        INCL    R4
+30$:    AOBLSS  #4, R5, 20$
+        ASHL    #-4, R6, R6
+        AOBLSS  #4, R7, 10$
+        MOVZBL  #41, R0                 ; )
+        BSBW    ADDCHAR
+        BSBW    SAY
+90$:    RSB
+
+; ADDSTATE: appends QSTS's state, stopped, paused, idle, busy or
+; available. Uses R0-R3.
+ADDSTATE:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+        MOVAB   STATES, R1
+10$:    MOVL    (R1)+, R0
+        BEQL    20$
+        BITL    R0, QSTS
+        BNEQ    20$
+        MOVZBL  (R1), R0
+        ADDL3   #1, R0, R0
+        ADDL2   R0, R1
+        BRB     10$
+20$:    BRW     ADDC
+
+; QUEUEJOBS: writes the jobs of the queue DISPLAY_QUEUE found, or with
+; SUMMARY how many there are of each state. Uses R0-R7.
+QUEUEJOBS:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6, R7>
+        CLRL    NJOBS
+        CLRQ    COUNTS
+        CLRQ    COUNTS+8
+10$:    BSBW    NEWLIST
+        BICL3   #^C1, ALL, FLAGS        ; QUI$M_SEARCH_ALL_JOBS
+        ITEM    #QUI$_SEARCH_FLAGS, #4, FLAGS
+        BSBW    JOBITEMS
+        MOVL    #QUI$_DISPLAY_JOB, R0
+        BSBW    GETQUI
+        BLBC    R0, 50$
+        BLBC    SUMMARY, 20$
+        BSBW    STATEINDEX
+        INCL    COUNTS[R0]
+        BRB     10$
+20$:    TSTL    NJOBS
+        BNEQ    30$
+        ADDTEXT " "
+        BSBW    SAY
+        ADDTEXT "  Entry  Jobname         Username             Status"
+        BSBW    SAY
+        ADDTEXT "  -----  -------         --------             ------"
+        BSBW    SAY
+        BRB     40$
+30$:    BLBC    FULL, 40$
+        ADDTEXT " "
+        BSBW    SAY
+40$:    INCL    NJOBS
+        BSBW    JOBLINE
+        BLBC    FULL, 10$
+        BSBW    JOBFULL
+        BRB     10$
+50$:    BLBC    SUMMARY, 90$
+        ADDTEXT " "
+        BSBW    SAY
+        ADDTEXT "    Job summary: "
+        CLRL    R6
+        CLRL    R7                      ; counts written
+60$:    MOVL    COUNTS[R6], R1
+        BEQL    70$
+        TSTL    R7
+        BEQL    65$
+        MOVZBL  #44, R0                 ; a comma
+        BSBW    ADDCHAR
+65$:    INCL    R7
+        ADDTEXT " "
+        MOVL    COUNTS[R6], R1
+        CLRL    R3
+        BSBW    ADDDEC
+        MOVAB   COUNTWORDS[R6], R1
+        MOVZBL  (R1), R1
+        MOVAB   COUNTWORDS[R1], R1
+        BSBW    ADDC
+70$:    AOBLSS  #4, R6, 60$
+        BSBW    SAY
+90$:    RSB
+
+; COUNTWORDS: /SUMMARY's words for each state, by the offsets the
+; first four bytes give.
+COUNTWORDS:
+        .BYTE   10$-COUNTWORDS, 20$-COUNTWORDS, 30$-COUNTWORDS, 40$-COUNTWORDS
+10$:    .ASCIC  " executing"
+20$:    .ASCIC  " pending"
+30$:    .ASCIC  " timed release"
+40$:    .ASCIC  " holding"
+
+; STATEINDEX: R0 = JSTS's index in COUNTS: 0 executing, 1 pending, 2
+; timed release, 3 holding.
+STATEINDEX:
+        .JSB_ENTRY
+        CLRL    R0
+        CMPL    JSTS, #QUI$M_JOB_EXECUTING
+        BEQL    90$
+        INCL    R0
+        CMPL    JSTS, #QUI$M_JOB_PENDING
+        BEQL    90$
+        INCL    R0
+        CMPL    JSTS, #QUI$M_JOB_TIMED_RELEASE
+        BEQL    90$
+        INCL    R0
+90$:    RSB
+
+; JOBLINE: writes a job's line: its entry, name, user and status. Uses
+; R0-R5.
+JOBLINE:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5>
+        MOVL    ENTRY, R1
+        MOVL    #7, R3
+        BSBW    ADDDEC
+        ADDTEXT "  "
+        MOVAB   JOBNAME, R1
+        MOVZWL  JOBNAMEL, R2
+        BSBW    ADDS
+        MOVL    #25, R3
+        BSBW    PADTO
+        MOVAB   USER, R1
+        MOVZWL  USERL, R2
+        BSBW    ADDS
+        MOVL    #46, R3
+        BSBW    PADTO
+        BSBW    STATEINDEX
+        CMPL    R0, #1
+        BEQL    30$
+        BGTR    35$
+        ADDTEXT "Executing"
+        BRB     80$
+35$:    CMPL    R0, #2
+        BEQL    40$
+        BRB     50$
+30$:    ADDTEXT "Pending"
+        BLBC    FULL, 80$
+        BITL    #QUI$M_QUEUE_STOPPED, QSTS
+        BEQL    80$
+        ADDTEXT " (queue stopped)"
+        BRB     80$
+40$:    ADDTEXT "Holding until "
+        MOVAQ   AFTER, R1
+        MOVL    #23, R2
+        BSBW    ADDTIME
+        BRB     80$
+50$:    ADDTEXT "Holding"
+80$:    BSBW    SAY
+        RSB
+
+; JOBFULL: writes /FULL's lines of a job: when it came, its log file and
+; options, and its file.
+JOBFULL:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5>
+        ADDTEXT "         Submitted "
+        MOVAQ   SUBMIT, R1
+        MOVL    #23, R2
+        BSBW    ADDTIME
+        MOVZWL  JLOGL, R2
+        BEQL    10$
+        ADDTEXT " /LOG="
+        MOVAB   JLOG, R1
+        MOVZWL  JLOGL, R2
+        BSBW    ADDS
+10$:    BITL    #QUI$M_JOB_LOG_NULL, JFLAGS
+        BEQL    20$
+        ADDTEXT " /NOLOG"
+20$:    BITL    #QUI$M_JOB_NOTIFY, JFLAGS
+        BEQL    30$
+        ADDTEXT " /NOTIFY"
+30$:    ADDTEXT " /PRIORITY=100"
+        BSBW    SAY
+        ADDTEXT "         File: _"
+        MOVAB   JFILE, R1
+        MOVZWL  JFILEL, R2
+        BSBW    ADDS
+        CMPL    JSTS, #QUI$M_JOB_EXECUTING
+        BNEQ    40$
+        ADDTEXT " (executing)"
+40$:    BSBW    SAY
+        RSB
+
+; SHOWE: SHOW ENTRY [n]: the entry n, or each of the user's, or
+; /USER_NAME's, with the queue it is on.
+        .ENTRY  SHOWE, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        PRESENT "FULL"                  ; SHOW ENTRY has no /ALL_JOBS
+        BICL3   #^C1, R0, FULL
+        BSBW    NEWLIST
+        MOVL    #QUI$_CANCEL_OPERATION, R0
+        BSBW    GETQUI
+        CLRL    NJOBS
+        VALUE   "ENTRY", NAME, NAMEL
+        BLBC    R0, 10$
+        BSBW    NUMBER
+        MOVL    #1, WILDNAME            ; one entry
+        BRB     20$
+10$:    CLRL    WILDNAME
+20$:    BSBW    NEWLIST
+        BLBC    WILDNAME, 25$
+        ITEM    #QUI$_SEARCH_NUMBER, #4, NUM
+        BRB     30$
+25$:    PRESENT "USER_NAME"
+        BLBC    R0, 30$
+        VALUE   "USER_NAME", JNAME, JNAMEL
+        MOVZWL  JNAMEL, R6
+        ITEM    #QUI$_SEARCH_USERNAME, R6, JNAME
+30$:    BSBW    JOBITEMS
+        MOVL    #QUI$_DISPLAY_ENTRY, R0
+        BSBW    GETQUI
+        CMPL    R0, #JBC$_NOMOREENT
+        BEQL    80$
+        BLBS    R0, 35$
+        BSBW    FAIL
+        RET
+35$:    TSTL    NJOBS
+        BNEQ    40$
+        ADDTEXT "  Entry  Jobname         Username     Blocks  Status"
+        BSBW    SAY
+        ADDTEXT "  -----  -------         --------     ------  ------"
+        BSBW    SAY
+        BRB     45$
+40$:    ADDTEXT " "
+        BSBW    SAY
+45$:    INCL    NJOBS
+        BSBW    JOBLINE
+        ADDTEXT "         On "
+        BSBW    ADDSTATE
+        ADDTEXT " batch queue "
+        MOVAB   QNAME, R1
+        MOVZWL  QNAMEL, R2
+        BSBW    ADDS
+        BSBW    SAY
+        BLBC    FULL, 50$
+        BSBW    JOBFULL
+50$:    BLBC    WILDNAME, 20$
+80$:    MOVL    #SS$_NORMAL, R0
+        RET
+
+; NEWLIST: ITMLST empty.
+NEWLIST:
+        .JSB_ENTRY
+        MOVAB   ITMLST, ITMPTR
+        CLRL    ITMLST
+        RSB
+
+; ADDITEM: R0 = an item code, R1 = its buffer's length, R2 = its
+; address, R3 = where its length goes, or 0. Adds it to ITMLST.
+ADDITEM:
+        .JSB_ENTRY
+        MOVL    ITMPTR, R4
+        MOVW    R1, (R4)+
+        MOVW    R0, (R4)+
+        MOVL    R2, (R4)+
+        MOVL    R3, (R4)+
+        CLRL    (R4)
+        MOVL    R4, ITMPTR
+        RSB
+
+; SNDJBC: R0 = a function. $SNDJBCW with ITMLST. R0 = its status, or the
+; job controller's.
+SNDJBC:
+        .JSB_ENTRY
+        $SNDJBCW_S FUNC=R0, ITMLST=ITMLST, IOSB=IOSB
+        BLBC    R0, 90$
+        MOVL    IOSB, R0
+90$:    RSB
+
+; GETQUI: R0 = a function. $GETQUIW with ITMLST. R0 = its status, or the
+; job controller's.
+GETQUI:
+        .JSB_ENTRY
+        $GETQUIW_S FUNC=R0, ITMLST=ITMLST, IOSB=IOSB
+        BLBC    R0, 90$
+        MOVL    IOSB, R0
+90$:    RSB
+
+; NUMBER: NAME = a number in decimal, NAMEL its length. NUM = its value.
+NUMBER:
+        .JSB_ENTRY
+        CLRL    NUM
+        MOVZWL  NAMEL, R2
+        MOVAB   NAME, R1
+        TSTL    R2
+        BEQL    90$
+10$:    MOVZBL  (R1)+, R0
+        SUBL2   #^A/0/, R0
+        CMPL    R0, #9
+        BGTRU   90$
+        MULL2   #10, NUM
+        ADDL2   R0, NUM
+        SOBGTR  R2, 10$
+90$:    RSB
+
+; SUBMSG: R1 = a status. Writes its message after another's, -FAC-S-NAME,
+; text.
+SUBMSG:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+        $GETMSG_S MSGID=R1, MSGLEN=GMLEN, BUFADR=GMDSC
+        MOVB    #^A/-/, GMBUF
+        MOVAB   GMBUF, R1
+        MOVZWL  GMLEN, R2
+        BSBB    ADDS
+        BRB     SAY
+
+; SAY: writes LINE, and empties it.
+SAY:
+        .JSB_ENTRY
+        PUSHAB  LINE
+        CALLS   #1, G^PUT_LINE
+        CLRB    LINE
+        RSB
+
+; ADDC: R1 = a string, .ASCIC: appends it to LINE. Uses R0-R3.
+ADDC:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+        MOVZBL  (R1)+, R2
+; ADDS: R1 = a string, R2 = its length: appends it to LINE, as much as
+; fits. Uses R0-R3.
+ADDS:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+        MOVZBL  LINE, R0
+10$:    TSTL    R2
+        BEQL    20$
+        CMPL    R0, #255
+        BGEQU   20$
+        INCL    R0
+        MOVB    (R1)+, LINE[R0]
+        DECL    R2
+        BRB     10$
+20$:    MOVB    R0, LINE
+        RSB
+
+; ADDCHAR: R0 = a character: appends it. Uses R0-R3.
+ADDCHAR:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+        MOVB    R0, CHAR
+        MOVAB   CHAR, R1
+        MOVL    #1, R2
+        BRB     ADDS
+
+; PADTO: R3 = a column: appends blanks to LINE up to it. Uses R0-R3.
+PADTO:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+10$:    MOVZBL  LINE, R0
+        CMPL    R0, R3
+        BGEQ    90$
+        PUSHL   R3
+        MOVZBL  #^A/ /, R0
+        BSBB    ADDCHAR
+        MOVL    (SP)+, R3
+        BRB     10$
+90$:    RSB
+
+; ADDDEC: R1 = a number: appends it in decimal, right-aligned in R3
+; columns. Uses R0-R5.
+ADDDEC:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5>
+        MOVAB   DIGITS+12, R4           ; the digits, backwards
+10$:    DIVL3   #10, R1, R2
+        MULL3   #10, R2, R0
+        SUBL3   R0, R1, R0
+        ADDB3   #^A/0/, R0, -(R4)
+        MOVL    R2, R1
+        BNEQ    10$
+        MOVAB   DIGITS+12, R5
+        SUBL2   R4, R5                  ; how many
+20$:    CMPL    R3, R5
+        BLEQ    30$
+        PUSHR   #^M<R3, R4, R5>
+        MOVZBL  #^A/ /, R0
+        BSBB    ADDCHAR
+        POPR    #^M<R3, R4, R5>
+        DECL    R3
+        BRB     20$
+30$:    MOVL    R4, R1
+        MOVL    R5, R2
+        BRW     ADDS
+
+; ADDTIME: R1 = a time, R2 = how many of $ASCTIM's characters: appends
+; them. Uses R0-R3.
+ADDTIME:
+        .JSB_ENTRY  SCRATCH=<R2, R3>
+        PUSHL   R2
+        $ASCTIM_S TIMBUF=TDSC, TIMADR=(R1)
+        MOVL    (SP)+, R2
+        MOVAB   TBUF, R1
+        BRW     ADDS
+
+        .END    START

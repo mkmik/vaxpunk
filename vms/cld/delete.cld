@@ -1,10 +1,25 @@
 ! DELETE spec: DELETE.EXE deletes files. DELETE/SYMBOL name, DCL's own,
 ! deletes a symbol, and DELETE/SYMBOL/ALL every one of a level.
+! DELETE/QUEUE q and DELETE/ENTRY=(n,...): QUEMAN.EXE deletes a queue,
+! or jobs.
 define verb DELETE
 	image DELETE
 	parameter P1, label=FILE, prompt="File", value(required, type=$infile)
 	qualifier LOG
 	qualifier SYMBOL, nonnegatable, syntax=DELETE_SYMBOL
+	qualifier QUEUE, nonnegatable, syntax=DELETE_QUEUE
+	qualifier ENTRY, nonnegatable, value(required, list), syntax=DELETE_ENTRY
+
+define syntax DELETE_QUEUE
+	image QUEMAN
+	parameter P1, label=QUEUE_NAME, prompt="Queue", value(required)
+	qualifier QUEUE, nonnegatable, syntax=DELETE_QUEUE
+	qualifier ENTRY, nonnegatable, value(required, list), syntax=DELETE_ENTRY
+
+define syntax DELETE_ENTRY
+	image QUEMAN
+	parameter P1, label=QUEUE_NAME
+	qualifier ENTRY, nonnegatable, value(required, list), syntax=DELETE_ENTRY
 
 define syntax DELETE_SYMBOL
 	cliroutine DELSYM

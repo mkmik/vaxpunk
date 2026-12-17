@@ -5,62 +5,75 @@ aka = ["JOB_CONTROL", "QUEUE_MANAGER", "QMAN$MASTER.DAT", "SYS$QUEUE_MANAGER", "
 kind = "core"
 intent = "goal"
 research = "outline"
-refs = ["docs/prd/0003-multi-user-vms.md", "docs/adr/0029-loginout-and-sysuaf.md", "docs/prd/0008-rms-record-and-indexed-files.md"]
+refs = ["docs/prd/0003-multi-user-vms.md", "docs/adr/0051-batch-jobs-and-the-job-controller.md", "docs/adr/0029-loginout-and-sysuaf.md", "docs/prd/0008-rms-record-and-indexed-files.md", "vms/sysexe/jobctl.mar", "vms/exec/vecjbc.mar", "vms/sysexe/queman.mar"]
 
 [[feature]]
 id = "job-control"
-title = "A JOB_CONTROL process that keeps queues in SYS$SYSTEM:QMAN$MASTER.DAT"
-status = "todo"
+title = "A JOB_CONTROL process that keeps the queues, reached through MBA1:"
+status = "done"
 milestone = "m1"
-needs = ["/rms/indexed", "/exec/mailboxes"]
-note = "PRD-0003 step 9"
+needs = ["/exec/mailboxes"]
+note = "ADR-0051: jobctl.mar, the queues and jobs in memory, SYSTARTUP_VMS.COM starts it"
+
+[[feature]]
+id = "qman-master"
+title = "The queues kept in SYS$SYSTEM:QMAN$MASTER.DAT from one boot to the next"
+status = "todo"
+needs = ["/rms/indexed", "#job-control"]
+note = "ADR-0051 ponytail: in memory, so SYSTARTUP_VMS.COM makes SYS$BATCH at each boot; waits for a writable system disk"
 
 [[feature]]
 id = "sndjbc"
-title = "$SNDJBC and $GETQUI, and F$GETQUI"
-status = "todo"
+title = "$SNDJBC and $GETQUI"
+status = "done"
 milestone = "m1"
 needs = ["/exec/system-services"]
-note = "PRD-0003 step 9"
+note = "ADR-0051: vecjbc.mar, in the caller's mode, a request to MBA1: and the answer from a temporary mailbox"
+
+[[feature]]
+id = "f-getqui"
+title = "F$GETQUI"
+status = "todo"
+needs = ["#sndjbc"]
 
 [[feature]]
 id = "queue-commands"
 title = "INITIALIZE/QUEUE/BATCH, START/QUEUE, STOP/QUEUE, DELETE/QUEUE, SHOW QUEUE"
-status = "todo"
+status = "done"
 milestone = "m1"
 needs = ["/dcl/cld"]
-note = "PRD-0003 Batch and print"
+note = "QUEMAN.EXE, queue.cld; START/QUEUE/MANAGER, STOP/QUEUE/NEXT, SHOW QUEUE/FULL/ALL_JOBS/SUMMARY, SHOW ENTRY. Owner and protection shown, not checked"
 
 [[feature]]
 id = "submit"
 title = "SUBMIT runs a procedure in a batch process as the submitter, with a log file"
-status = "todo"
+status = "done"
 milestone = "m1"
 needs = ["/utils/loginout#batch", "/exec/processes", "/rms/ppf#log-file"]
-note = "PRD-0003 step 9: /AFTER, /HOLD, /PARAMETERS, /LOG, /NOTIFY"
+note = "ADR-0051: /AFTER, /HOLD, /LOG_FILE, /NAME, /NOTIFY, /PARAMETERS, /QUEUE; /NOLOG_FILE sends the output to NLA0:; no /USER"
 
 [[feature]]
 id = "after"
 title = "/AFTER and the time in the log: $BINTIM, SHOW TIME"
-status = "todo"
+status = "done"
 milestone = "m1"
 needs = ["/exec/time-conversion#bintim", "/exec/timers"]
-note = "PRD-0003 tier 1 #7"
+note = "A time, TODAY or TOMORROW; no delta times"
 
 [[feature]]
 id = "entries"
 title = "DELETE/ENTRY, SET ENTRY, SYNCHRONIZE"
-status = "todo"
+status = "done"
 milestone = "m1"
-note = "PRD-0003 step 9"
+note = "ADR-0051: SYNCHRONIZE answered at the job's end, with its final status"
 
 [[feature]]
 id = "notify"
 title = "/NOTIFY: a broadcast to the submitter when the job ends"
-status = "todo"
+status = "done"
 milestone = "m1"
 needs = ["/drivers/terminal#brkthru"]
-note = "PRD-0003 step 9: $BRKTHRU with BRK$C_QUEUE"
+note = "$BRKTHRU to the username with BRK$C_QUEUE"
 
 [[feature]]
 id = "print-queues"
@@ -152,11 +165,14 @@ execution queue. A batch job is a detached process that logs in as the
 submitter, runs the procedure with `SYS$OUTPUT` a log file, and logs
 out.
 
-vaxpunk has none of it yet. Batch is PRD-0003's step 9: `JOB_CONTROL`,
-`$SNDJBC`, `$GETQUI`, the queue commands, `SUBMIT` with a log file in
-`SYS$LOGIN`, `SHOW QUEUE`, `SYNCHRONIZE` and `$BRKTHRU` for `/NOTIFY`;
-print is step 10, if the open question "Is `PRINT` worth doing without a
-printer?" says so. DCL's block `IF`, `ON` and lexical functions, which
-batch procedures need, are done (step 8), and `STARTUP` already runs a
-procedure in a process without a terminal and ends with `job
-terminated`, as a batch job will.
+vaxpunk has batch queues
+([ADR-0051](../../adr/0051-batch-jobs-and-the-job-controller.md)): one
+process, `JOB_CONTROL`, does the job controller's and the queue
+manager's work, keeps the queues and jobs in memory, and reads its
+requests from `MBA1:`, where `$SNDJBC` and `$GETQUI` write them.
+`SYSTARTUP_VMS.COM` starts it, the queue manager and `SYS$BATCH` at each
+boot. A job's process runs `LOGINOUT`, which logs the submitter in, then
+DCL, which opens the log file, `SYS$LOGIN:name.LOG` by default, as a
+process-permanent file (`t8y:/rms/ppf#log-file`). `QUEMAN.EXE` does the
+queue commands. Print is PRD-0003's step 10, if the open question "Is
+`PRINT` worth doing without a printer?" says so.

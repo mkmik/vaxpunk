@@ -845,6 +845,7 @@ LITERAL
     DC$_TERM = 66,
     DC$_MAILBOX = 160,  ! a mailbox's; BG0: and its units have 0, as TCP/IP Services'
     DT$_MBX = 1,  ! a mailbox's type: a local memory mailbox
+    DT$_NULL = 3,  ! the null device's, NLA0:, of class DC$_MAILBOX
     DT$_TTYUNKN = 0,  ! a terminal's type: unknown
     DT$_VT52 = 64,
     DT$_VT100 = 96,
@@ -999,7 +1000,9 @@ LITERAL
 ! $MSGDEF
 LITERAL
     MSG$_DELPROC = 3,  ! a process was deleted: its termination message, $ACCDEF
-    MSG$_OPRQST = 8;  ! $SNDOPR's, to OPCOM
+    MSG$_OPRQST = 8,  ! $SNDOPR's, to OPCOM
+    MSG$_SNDJBC = 15,  ! $SNDJBC's, to JOB_CONTROL
+    MSG$_GETQUI = 16;  ! $GETQUI's, to JOB_CONTROL
 
 ! $ACCDEF
 LITERAL
@@ -1866,8 +1869,166 @@ LITERAL
 
 ! $PRCDEF
 LITERAL
+    PRC$V_BATCH = 4,  ! a batch job's process: its mode is JPI$K_BATCH
+    PRC$M_BATCH = 16,
     PRC$V_DETACH = 9,  ! a detached process, of the creator's UIC
     PRC$M_DETACH = 512;
+
+! $SJCDEF
+LITERAL
+    SJC$_ABORT_JOB = 1,  ! functions
+    SJC$_ALTER_JOB = 3,
+    SJC$_ALTER_QUEUE = 4,
+    SJC$_BATCH_SERVICE = 7,
+    SJC$_CREATE_JOB = 10,
+    SJC$_CREATE_QUEUE = 11,
+    SJC$_DELETE_JOB = 17,
+    SJC$_DELETE_QUEUE = 18,
+    SJC$_ENTER_FILE = 19,
+    SJC$_PAUSE_QUEUE = 21,
+    SJC$_START_QUEUE = 24,
+    SJC$_START_QUEUE_MANAGER = 25,
+    SJC$_STOP_QUEUE = 27,
+    SJC$_STOP_QUEUE_MANAGER = 28,
+    SJC$_SYNCHRONIZE_JOB = 29,
+    SJC$_DELETE_QUEUE_MANAGER = 32,
+    SJC$_AFTER_TIME = 3,  ! items: a quadword, when the job may start
+    SJC$_NO_AFTER_TIME = 4,
+    SJC$_BASE_PRIORITY = 7,  ! a longword, the queue's
+    SJC$_BATCH = 8,  ! the queue is a batch queue
+    SJC$_CREATE_START = 23,  ! start the queue it makes
+    SJC$_ENTRY_NUMBER = 30,  ! the job's entry number, a longword
+    SJC$_ENTRY_NUMBER_OUTPUT = 31,  ! the new job's, out
+    SJC$_FILE_SPECIFICATION = 42,  ! the procedure
+    SJC$_HOLD = 71,  ! the job waits for a release
+    SJC$_NO_HOLD = 72,
+    SJC$_JOB_LIMIT = 78,  ! a longword: jobs that run at once
+    SJC$_JOB_NAME = 79,
+    SJC$_JOB_STATUS_OUTPUT = 88,  ! a longword, out: a job's final status
+    SJC$_LOG_DELETE = 95,
+    SJC$_NO_LOG_DELETE = 96,
+    SJC$_LOG_SPECIFICATION = 98,  ! the log file
+    SJC$_NO_LOG_SPECIFICATION = 99,  ! no log file
+    SJC$_LOG_SPOOL = 100,
+    SJC$_NO_LOG_SPOOL = 101,
+    SJC$_NEXT_JOB = 105,  ! STOP_QUEUE: once the jobs running end
+    SJC$_NOTIFY = 108,  ! a broadcast to the user when the job ends
+    SJC$_NO_NOTIFY = 109,
+    SJC$_OWNER_UIC = 112,
+    SJC$_PARAMETER_1 = 119,  ! P1, to PARAMETER_8, 126
+    SJC$_PARAMETER_2 = 120,
+    SJC$_PARAMETER_3 = 121,
+    SJC$_PARAMETER_4 = 122,
+    SJC$_PARAMETER_5 = 123,
+    SJC$_PARAMETER_6 = 124,
+    SJC$_PARAMETER_7 = 125,
+    SJC$_PARAMETER_8 = 126,
+    SJC$_PROTECTION = 133,
+    SJC$_QUEUE = 134;  ! the queue's name
+
+! $QUIDEF
+LITERAL
+    QUI$_CANCEL_OPERATION = 1,  ! functions: forget the search
+    QUI$_DISPLAY_FILE = 3,
+    QUI$_DISPLAY_JOB = 5,  ! the next job of the queue found last
+    QUI$_DISPLAY_QUEUE = 6,  ! the next queue SEARCH_NAME matches
+    QUI$_TRANSLATE_QUEUE = 7,
+    QUI$_DISPLAY_ENTRY = 8,  ! the next entry SEARCH_NUMBER or SEARCH_USERNAME picks
+    QUI$_AFTER_TIME = 2,  ! items: a quadword
+    QUI$_BASE_PRIORITY = 4,
+    QUI$_CONDITION_VECTOR = 11,  ! a job's final status, a longword
+    QUI$_ENTRY_NUMBER = 15,
+    QUI$_FILE_SPECIFICATION = 21,
+    QUI$_JOB_FLAGS = 42,  ! QUI$M_JOB_ flags
+    QUI$_JOB_LIMIT = 43,
+    QUI$_JOB_NAME = 44,
+    QUI$_JOB_STATUS = 49,  ! QUI$M_JOB_ status bits
+    QUI$_LOG_SPECIFICATION = 53,
+    QUI$_OWNER_UIC = 56,
+    QUI$_PARAMETER_1 = 58,  ! P1, to PARAMETER_8, 65
+    QUI$_PARAMETER_2 = 59,
+    QUI$_PARAMETER_3 = 60,
+    QUI$_PARAMETER_4 = 61,
+    QUI$_PARAMETER_5 = 62,
+    QUI$_PARAMETER_6 = 63,
+    QUI$_PARAMETER_7 = 64,
+    QUI$_PARAMETER_8 = 65,
+    QUI$_PROTECTION = 68,
+    QUI$_QUEUE_FLAGS = 69,  ! QUI$M_QUEUE_ flags
+    QUI$_QUEUE_NAME = 70,
+    QUI$_QUEUE_STATUS = 71,  ! QUI$M_QUEUE_ status bits
+    QUI$_SEARCH_FLAGS = 76,  ! in: QUI$M_SEARCH_
+    QUI$_SEARCH_NAME = 77,  ! in: a queue's or job's name, wildcards with SEARCH_WILDCARD
+    QUI$_SEARCH_NUMBER = 78,  ! in: an entry number
+    QUI$_SUBMISSION_TIME = 79,
+    QUI$_UIC = 80,
+    QUI$_USERNAME = 81,
+    QUI$_SEARCH_USERNAME = 88,  ! in: the user whose entries
+    QUI$_JOB_PID = 92,  ! its process, while it runs
+    QUI$_SEARCH_JOB_NAME = 104,
+    QUI$M_SEARCH_ALL_JOBS = 1,  ! every user's, not only the caller's
+    QUI$M_SEARCH_WILDCARD = 2,
+    QUI$M_SEARCH_BATCH = 4,
+    QUI$M_SEARCH_SYMBIONT = 8,
+    QUI$M_SEARCH_THIS_JOB = 16,  ! the job the caller's process runs
+    QUI$M_JOB_LOG_DELETE = 1024,  ! QUI$_JOB_FLAGS
+    QUI$M_JOB_LOG_NULL = 2048,
+    QUI$M_JOB_LOG_SPOOL = 4096,
+    QUI$M_JOB_NOTIFY = 16384,
+    QUI$M_JOB_RESTART = 32768,
+    QUI$M_JOB_EXECUTING = 2,  ! QUI$_JOB_STATUS
+    QUI$M_JOB_HOLDING = 4,
+    QUI$M_JOB_RETAINED = 128,
+    QUI$M_JOB_STARTING = 256,
+    QUI$M_JOB_TIMED_RELEASE = 512,
+    QUI$M_JOB_PENDING = 2048,
+    QUI$M_QUEUE_BATCH = 1,  ! QUI$_QUEUE_FLAGS
+    QUI$M_QUEUE_GENERIC = 512,
+    QUI$M_QUEUE_IDLE = 2,  ! QUI$_QUEUE_STATUS
+    QUI$M_QUEUE_PAUSED = 16,
+    QUI$M_QUEUE_PAUSING = 32,
+    QUI$M_QUEUE_STOPPED = 4096,
+    QUI$M_QUEUE_STOPPING = 8192,
+    QUI$M_QUEUE_BUSY = 65536,
+    QUI$M_QUEUE_AVAILABLE = 262144;
+
+! $JBCMSGDEF
+LITERAL
+    JBC$_FACILITY = 4,
+    JBC$_NORMAL = 262145,  ! normal successful completion
+    JBC$_NOOPER = 272530,  ! operation requires OPER privilege
+    JBC$_INVQUENAM = 294940,  ! invalid queue name
+    JBC$_NOPRIV = 294946,  ! insufficient privilege or queue protection violation
+    JBC$_NOSUCHQUE = 294970,  ! no such queue
+    JBC$_NOSUCHJOB = 294978,  ! no such job
+    JBC$_REFERENCED = 294994,  ! existing references prevent deletion
+    JBC$_STARTED = 295002,  ! queue already started
+    JBC$_INVITMCOD = 295012,  ! invalid item code or option code
+    JBC$_INVFUNCOD = 295020,  ! invalid function code
+    JBC$_JOBQUEDIS = 295034,  ! system job queue manager is not running
+    JBC$_INVPARLEN = 295060,  ! invalid parameter length
+    JBC$_CREPRCFAL = 295092,  ! error creating process for batch job
+    JBC$_JOBDELETE = 295124,  ! job deleted before execution
+    JBC$_JOBABORT = 295044,  ! job aborted during execution
+    JBC$_SYSFAIL = 295156,  ! system failed during execution
+    JBC$_EXECUTING = 295162,  ! job executing on queue prevents requested operation
+    JBC$_MISREQPAR = 295180,  ! missing required parameter
+    JBC$_INVPARVAL = 295188,  ! invalid parameter value
+    JBC$_INCQUETYP = 295196,  ! inconsistent queue type
+    JBC$_JOBQUEENA = 295210,  ! system job queue manager is already running
+    JBC$_QUENOTSTOP = 295298,  ! queue must be stopped to perform operation
+    JBC$_NOMOREFILE = 295314,  ! no more files
+    JBC$_NOMOREJOB = 295330,  ! no more jobs found
+    JBC$_NOMOREQUE = 295338,  ! no more queues found
+    JBC$_NOJOBCTX = 295346,  ! no job context
+    JBC$_NOQUECTX = 295354,  ! no queue context
+    JBC$_NOSUCHENT = 295386,  ! no such entry
+    JBC$_NOMOREENT = 295394,  ! no more entries found
+    JBC$_NOTSUPPORTED = 295412,  ! specified item code or function code is not supported
+    JBC$_NOTMEANINGFUL = 295419,  ! specified item code is no longer meaningful
+    JBC$_QEXISTS = 295482,  ! queue already exists in another database
+    JBC$_JOBNOTEXEC = 295498,  ! specified job is not executing
+    JBC$_BUFTOOSMALL = 295616;  ! request could not be completely satisfied due to limited buffer size
 
 ! $PRTDEF
 LITERAL
@@ -2531,6 +2692,30 @@ KEYWORDMACRO
         BEGIN
         EXTERNAL ROUTINE SYS$SNDOPR : BLISS;
         SYS$SNDOPR(MSGBUF, CHAN)
+        END %,
+    $SNDJBC(EFN = 0, FUNC, NULLARG = 0, ITMLST = 0, IOSB = 0, ASTADR = 0, ASTPRM = 0) =
+        %IF %NULL(FUNC) %THEN %ERROR('$SNDJBC needs FUNC') %FI
+        BEGIN
+        EXTERNAL ROUTINE SYS$SNDJBC : BLISS;
+        SYS$SNDJBC(EFN, FUNC, NULLARG, ITMLST, IOSB, ASTADR, ASTPRM)
+        END %,
+    $SNDJBCW(EFN = 0, FUNC, NULLARG = 0, ITMLST = 0, IOSB = 0, ASTADR = 0, ASTPRM = 0) =
+        %IF %NULL(FUNC) %THEN %ERROR('$SNDJBCW needs FUNC') %FI
+        BEGIN
+        EXTERNAL ROUTINE SYS$SNDJBCW : BLISS;
+        SYS$SNDJBCW(EFN, FUNC, NULLARG, ITMLST, IOSB, ASTADR, ASTPRM)
+        END %,
+    $GETQUI(EFN = 0, FUNC, CONTXT = 0, ITMLST = 0, IOSB = 0, ASTADR = 0, ASTPRM = 0) =
+        %IF %NULL(FUNC) %THEN %ERROR('$GETQUI needs FUNC') %FI
+        BEGIN
+        EXTERNAL ROUTINE SYS$GETQUI : BLISS;
+        SYS$GETQUI(EFN, FUNC, CONTXT, ITMLST, IOSB, ASTADR, ASTPRM)
+        END %,
+    $GETQUIW(EFN = 0, FUNC, CONTXT = 0, ITMLST = 0, IOSB = 0, ASTADR = 0, ASTPRM = 0) =
+        %IF %NULL(FUNC) %THEN %ERROR('$GETQUIW needs FUNC') %FI
+        BEGIN
+        EXTERNAL ROUTINE SYS$GETQUIW : BLISS;
+        SYS$GETQUIW(EFN, FUNC, CONTXT, ITMLST, IOSB, ASTADR, ASTPRM)
         END %,
     $MOUNT(ITMLST) =
         %IF %NULL(ITMLST) %THEN %ERROR('$MOUNT needs ITMLST') %FI

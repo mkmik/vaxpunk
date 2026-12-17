@@ -46,10 +46,10 @@ note = "PR #98; per terminal UCB since PRD-0003 step 3"
 [[feature]]
 id = "show-time"
 title = "SHOW TIME, on $BINTIM and $ASCTIM"
-status = "todo"
+status = "done"
 milestone = "m1"
 needs = ["/exec/time-conversion#bintim"]
-note = "PRD-0003 tier 1 #7, step 5"
+note = "DCL's own, in dcl/logical.mar, as VMS's; ADR-0051"
 
 [[feature]]
 id = "quotas-accounting"

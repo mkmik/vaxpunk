@@ -1,0 +1,212 @@
+        .TITLE  VECJBC  The job controller's services, $SNDJBC and $GETQUI
+        .IDENT  /V0.1/
+;
+; JOB_CONTROL, a process of its own, keeps the batch queues and their
+; jobs (docs/adr/0051-batch-jobs-and-the-job-controller.md). A program
+; asks it to make, start and stop queues and to submit, change and
+; delete jobs with $SNDJBC, and reads what there is with $GETQUI, each
+; with an item list of $SJCDEF's or $QUIDEF's codes, as on VMS.
+; These services run in their caller's mode, in the vector. Each writes
+; the request to the job controller's mailbox, MBA1:, which the
+; executive makes at boot, and reads the answer from a temporary mailbox
+; of its own, whose unit the request names. JOB_CONTROL knows who asks
+; from the PID the mailbox driver gives it with the message, and finds
+; the user's name, UIC and privileges with $GETJPI.
+; A request is a word, MSG$_SNDJBC or MSG$_GETQUI; the reply mailbox's
+; unit, a word; the function code, a longword; then each item of the
+; list in turn: its code, a word, its buffer's length, a word, and that
+; many bytes of the buffer. The answer is JOB_CONTROL's status, a
+; longword, then for each item it fills in: the item's index in the
+; list, a word, the length it filled, a word, at most the buffer's, and
+; the bytes. The status goes in the IOSB's first longword; R0 is
+; SS$_NORMAL once JOB_CONTROL has answered. An item that isn't the
+; list's, or is longer than its buffer, ends the answer there.
+; With no process reading MBA1:, no JOB_CONTROL, the status, and R0,
+; are JBC$_JOBQUEDIS.
+; vaxpunk: VMS's run in executive mode and send their request with the
+; caller's identity; the reply mailbox here takes TMPMBX, as a user's
+; process has by default. The forms without W wait as the W forms do.
+; $GETQUI's context is JOB_CONTROL's, one for each process, so contxt
+; is ignored.
+; ponytail: a JOB_CONTROL that goes before it answers leaves its caller
+; waiting.
+;
+        .LIBRARY "lib.mlb"
+        .LIBRARY "starlet.mlb"
+        $SSDEF
+        $IODEF
+        $DVIDEF
+        $MSGDEF
+        $JBCMSGDEF
+
+MSGMAX = 4096                           ; a request's or an answer's most bytes, MBA1:'s message size
+F_JCHAN = 0                             ; a service's frame: MBA1:'s channel,
+F_RCHAN = 4                             ; the reply mailbox's,
+F_IOSB = 8                              ; an I/O's IOSB,
+F_VALUE = 16                            ; $GETDVI's answer, then the item list's size,
+F_ITEM = 20                             ; and its item list,
+F_MSG = 40                              ; the request, then the answer
+F_SIZE = <F_MSG+MSGMAX+15>&^C15
+
+        .PSECT  EXEC$VECTOR, EXE, NOWRT, LONG
+JBCMBX: .ASCID  "_MBA1:"                ; JOB_CONTROL's mailbox
+
+; $SNDJBC efn, func, nullarg, itmlst, iosb, astadr, astprm: asks the job
+; controller to do func, a $SJCDEF function, with the items of itmlst:
+; the status goes in the longword at iosb, event flag efn is set and
+; astadr, if there is one, called with astprm. R0 = SS$_NORMAL once the
+; job controller has answered, JBC$_JOBQUEDIS with none, or the error
+; that kept the request from it.
+        .ENTRY  SYS$SNDJBC, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        MOVZWL  #MSG$_SNDJBC, R10
+        BSBW    REQUEST
+        RET
+
+; $SNDJBCW efn, func, nullarg, itmlst, iosb, astadr, astprm: $SNDJBC.
+        .ENTRY  SYS$SNDJBCW, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        MOVZWL  #MSG$_SNDJBC, R10
+        BSBW    REQUEST
+        RET
+
+; $GETQUI efn, func, contxt, itmlst, iosb, astadr, astprm: asks the job
+; controller for what func, a $QUIDEF function, finds, the items of
+; itmlst filled in with it, as $SNDJBC does.
+        .ENTRY  SYS$GETQUI, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        MOVZWL  #MSG$_GETQUI, R10
+        BSBW    REQUEST
+        RET
+
+; $GETQUIW efn, func, contxt, itmlst, iosb, astadr, astprm: $GETQUI.
+        .ENTRY  SYS$GETQUIW, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        MOVZWL  #MSG$_GETQUI, R10
+        BSBW    REQUEST
+        RET
+
+; REQUEST: AP = a service's arguments, R10 = its message type. Sends the
+; request, reads the answer into the item list, sets the IOSB and the
+; event flag and declares the AST. R0 = the service's status.
+REQUEST:
+        .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        SUBL2   #F_SIZE, SP
+        MOVL    SP, R11
+        CLRQ    F_JCHAN(R11)            ; and F_RCHAN
+        CLRL    F_VALUE(R11)
+        MOVW    #4, F_ITEM(R11)         ; $GETDVI's item: a longword
+        MOVW    #DVI$_REFCNT, F_ITEM+2(R11)
+        MOVAL   F_VALUE(R11), F_ITEM+4(R11)
+        CLRQ    F_ITEM+8(R11)           ; no length, then the end
+        $ASSIGN_S DEVNAM=JBCMBX, CHAN=F_JCHAN(R11)
+        BLBS    R0, 5$
+        BRW     80$
+5$:     $GETDVIW_S CHAN=F_JCHAN(R11), ITMLST=F_ITEM(R11)
+        BLBS    R0, 7$
+        BRW     70$
+7$:     MOVL    #JBC$_JOBQUEDIS, R0     ; this channel alone: no JOB_CONTROL
+        CMPL    F_VALUE(R11), #1
+        BGTRU   10$
+        BRW     70$
+10$:    $CREMBX_S CHAN=F_RCHAN(R11), MAXMSG=#MSGMAX, BUFQUO=#MSGMAX
+        BLBS    R0, 12$
+        BRW     70$
+12$:    MOVW    #DVI$_UNIT, F_ITEM+2(R11)
+        $GETDVIW_S CHAN=F_RCHAN(R11), ITMLST=F_ITEM(R11)
+        BLBS    R0, 15$
+        BRW     70$
+15$:    MOVAB   F_MSG(R11), R3          ; the request
+        MOVW    R10, (R3)+
+        MOVW    F_VALUE(R11), (R3)+
+        MOVL    8(AP), (R3)+
+        MOVL    16(AP), R6              ; each item
+        BEQL    30$
+20$:    TSTL    (R6)
+        BEQL    30$
+        MOVZWL  (R6), R4
+        MOVAB   F_MSG+MSGMAX-4(R11), R0 ; room for it?
+        SUBL2   R3, R0
+        CMPL    R4, R0
+        BLEQ    25$
+        MOVL    #JBC$_INVPARLEN, R0
+        BRW     70$
+25$:    MOVW    2(R6), (R3)+
+        MOVW    R4, (R3)+
+        MOVC3   R4, @4(R6), (R3)
+        ADDL2   #12, R6
+        BRB     20$
+30$:    SUBL3   16(AP), R6, F_VALUE(R11) ; the items' bytes, 12 each
+        MOVAB   F_MSG(R11), R0
+        SUBL2   R0, R3
+        $QIOW_S CHAN=F_JCHAN(R11), FUNC=#IO$_WRITEVBLK, IOSB=F_IOSB(R11), P1=F_MSG(R11), P2=R3
+        BLBC    R0, 70$
+        MOVZWL  F_IOSB(R11), R0
+        BLBC    R0, 70$
+        $QIOW_S CHAN=F_RCHAN(R11), FUNC=#IO$_READVBLK, IOSB=F_IOSB(R11), P1=F_MSG(R11), P2=#MSGMAX
+        BLBC    R0, 70$
+        MOVZWL  F_IOSB(R11), R0
+        BLBC    R0, 70$
+        MOVAB   F_MSG(R11), R7          ; the answer: the status,
+        MOVZWL  F_IOSB+2(R11), R8
+        ADDL2   R7, R8
+        MOVL    (R7)+, R9
+40$:    CMPL    R7, R8                  ; then each item filled in
+        BGEQU   60$
+        MOVZWL  (R7)+, R6
+        MULL2   #12, R6
+        CMPL    R6, F_VALUE(R11)        ; one of the list's,
+        BGEQU   60$
+        ADDL2   16(AP), R6
+        MOVZWL  (R7)+, R10
+        SUBL3   R7, R8, R0              ; in the answer,
+        CMPL    R10, R0
+        BGTRU   60$
+        MOVZWL  (R6), R0                ; and no longer than its buffer
+        CMPL    R10, R0
+        BGTRU   60$
+        MOVL    8(R6), R1               ; its return length, if it wants one
+        BEQL    45$
+        MOVW    R10, (R1)
+45$:    MOVC3   R10, (R7), @4(R6)
+        MOVL    R1, R7
+        BRB     40$
+60$:    BSBB    CLOSE
+        MOVL    R9, R0
+        BSBB    DONE
+        MOVL    #SS$_NORMAL, R0
+        ADDL2   #F_SIZE, SP
+        RSB
+70$:    PUSHL   R0                      ; it failed: the error is the status too
+        BSBB    CLOSE
+        MOVL    (SP)+, R0
+80$:    PUSHL   R0
+        BSBB    DONE
+        MOVL    (SP)+, R0
+        ADDL2   #F_SIZE, SP
+        RSB
+
+; CLOSE: R11 = a service's frame. Deassigns its channels, which deletes
+; the reply mailbox. Uses R0-R1.
+CLOSE:
+        .JSB_ENTRY
+        TSTW    F_RCHAN(R11)
+        BEQL    10$
+        $DASSGN_S CHAN=F_RCHAN(R11)
+10$:    TSTW    F_JCHAN(R11)
+        BEQL    20$
+        $DASSGN_S CHAN=F_JCHAN(R11)
+20$:    RSB
+
+; DONE: AP = a service's arguments, R0 = the job controller's status.
+; Puts it in the IOSB, sets the event flag and declares the AST. Uses
+; R0-R1.
+DONE:
+        .JSB_ENTRY
+        MOVL    20(AP), R1
+        BEQL    10$
+        MOVL    R0, (R1)
+        CLRL    4(R1)
+10$:    $SETEF_S EFN=4(AP)
+        TSTL    24(AP)
+        BEQL    20$
+        $DCLAST_S ASTADR=@24(AP), ASTPRM=28(AP)
+20$:    RSB
+
+        .END

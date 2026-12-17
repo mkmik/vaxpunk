@@ -273,7 +273,8 @@ EXE$PRCPRIV::
 ; UIC is uic, or its creator's for 0; another one than the creator's takes
 ; DETACH, else SS$_NOPRIV. With a uic, or PRC$M_DETACH in stsflg, it is a
 ; detached process, owned by no one; else it is a subprocess of its
-; creator, its owner, and goes when that does (EXE$RUNDOWN). It has its
+; creator, its owner, and goes when that does (EXE$RUNDOWN). With
+; PRC$M_BATCH, JOB_CONTROL's, its mode is JPI$K_BATCH: a batch job's. It has its
 ; creator's username. Its privileges, current and permanent, are those
 ; in the quadword prvadr points at that its creator has, or its creator's
 ; for 0; a creator with SETPRV gives any, and authorizes them too.
@@ -419,6 +420,9 @@ EXE$PRCPRIV::
         MOVL    PCB$L_PID(R4), PCB$L_OWNER(R8)  ; else a subprocess of its creator
 31$:
         MOVZWL  44(AP), PCB$L_TMBU(R8)
+        BBC     #PRC$V_BATCH, 48(AP), 32$
+        MOVL    #JPI$K_BATCH, PCB$L_MODE(R8)    ; a batch job's
+32$:
         PUSHR   #^M<R3, R4>                     ; the creator's default directory
         MOVC3   #64, PCB$T_DEFDIR(R4), PCB$T_DEFDIR(R8)
         MOVL    4(SP), R4

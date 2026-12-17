@@ -110,9 +110,9 @@ note = "PRD-0003 tier 1 #3"
 [[feature]]
 id = "batch"
 title = "Batch jobs: the job controller starts LOGINOUT for each, with its log file"
-status = "todo"
+status = "done"
 milestone = "m1"
-note = "PRD-0003 step 9: JOB_CONTROL starts it (t8y:/utils/job-controller)"
+note = "ADR-0051: LOGINOUT asks $GETQUI for the job's user, where VMS's asks SJC$_BATCH_SERVICE; DCL opens the log"
 
 [[feature]]
 id = "network"

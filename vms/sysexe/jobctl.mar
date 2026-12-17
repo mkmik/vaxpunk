@@ -1,0 +1,1679 @@
+        .TITLE  JOBCTL  The job controller: batch queues and their jobs
+        .IDENT  /V0.1/
+;
+; JOB_CONTROL, the process that keeps the batch queues and runs their
+; jobs, as VMS's job controller and queue manager do together
+; (docs/adr/0051-batch-jobs-and-the-job-controller.md).
+; SYSTARTUP_VMS.COM starts it with RUN/DETACHED, as the process
+; JOB_CONTROL. It reads the job controller's mailbox, MBA1:, which the
+; executive made at boot, where $SNDJBC and $GETQUI write their requests
+; (vecjbc.mar says how they look), and answers each in the mailbox the
+; request names. It finds who asks from the PID the mailbox driver gives
+; with the message: their username, UIC and privileges, with $GETJPI.
+; Managing the queues and the queue manager takes OPER; changing or
+; deleting a job, being its user or OPER.
+;
+; $SNDJBC's functions: START_QUEUE_MANAGER and STOP_QUEUE_MANAGER, which
+; turn the queue manager on and off: off, every other request fails with
+; JBC$_JOBQUEDIS; CREATE_QUEUE, a batch queue, stopped unless
+; CREATE_START, or new values for one there is; START_QUEUE, PAUSE_QUEUE,
+; STOP_QUEUE and DELETE_QUEUE, of a stopped queue; ENTER_FILE, a job
+; that runs a procedure, SUBMIT's; DELETE_JOB, which deletes the
+; process of a job that runs; ALTER_JOB, a job's name, hold and time;
+; and SYNCHRONIZE_JOB, which answers once the job ends, with its final
+; status in JOB_STATUS_OUTPUT.
+; $GETQUI's: DISPLAY_QUEUE, a queue by name, or the next of a wildcard
+; search; DISPLAY_JOB, the next job of the queue found last, the ones
+; running first, then those pending, waiting for their time, held, or
+; with SEARCH_THIS_JOB the job the caller's process runs; DISPLAY_ENTRY,
+; an entry by number or the next of a user's; DISPLAY_FILE, the
+; procedure of the job found last; CANCEL_OPERATION, which ends the
+; search. A search's place is kept for each process that asks.
+;
+; A queue started and with room under its job limit starts its pending
+; jobs, in the order they came: each in a process of its own,
+; BATCH_entry, which $CREPRC makes with PRC$M_BATCH and the job's
+; user's UIC, runs LOGINOUT and then DCL, as that user (loginout.mar,
+; dcl.mar), with the
+; procedure as SYS$INPUT, and sends its termination message here, to
+; MBA1:. Then the job's SYNCHRONIZE waiters are answered and, with
+; NOTIFY, its user is told it ended, with $BRKTHRU. A job with a time
+; waits for it, with $SETIMR.
+; vaxpunk: one process for VMS's JOB_CONTROL and QUEUE_MANAGER; a job
+; runs as SYSTEM until LOGINOUT logs it in as its user, which it asks
+; for with $GETQUI, VMS's SJC$_BATCH_SERVICE.
+; ponytail: the queues and jobs are kept in memory, not in
+; QMAN$MASTER.DAT, so SYSTARTUP_VMS.COM makes SYS$BATCH at each boot;
+; one file a job; no print, generic or autostart queues, forms,
+; characteristics, retained jobs or accounting; the queues' owner and
+; protection are kept and shown, not checked; searches scan every queue
+; and job (t8y:/utils/job-controller).
+;
+        .LIBRARY "starlet.mlb"
+        $SSDEF
+        $IODEF
+        $MSGDEF
+        $ACCDEF
+        $SJCDEF
+        $QUIDEF
+        $JBCMSGDEF
+        $JPIDEF
+        $PRVDEF
+        $PRCDEF
+        $BRKDEF
+
+BATCHFLAGS = PRC$M_BATCH!PRC$M_DETACH    ; a batch job's process: $CREPRC's STSFLG
+MSGMAX = 4096                           ; MBA1:'s longest message
+MAXITEMS = 256                          ; a request's items, at most
+BLKSIZE = 4096                          ; a queue's, job's or waiter's block, a page
+NCTX = 16                               ; the processes whose search is kept
+; A queue's block, on QUEUES.
+QB_NEXT = 0
+QB_JOBS = 4                             ; its jobs, by entry number
+QB_STATE = 8                            ; QUI$M_QUEUE_STOPPED or PAUSED, 0 once started
+QB_PRI = 12                             ; its jobs' base priority
+QB_LIMIT = 16                           ; how many run at once
+QB_OWNER = 20                           ; its owner's UIC
+QB_PROT = 24                            ; its protection
+QB_RUN = 28                             ; how many run
+QB_NAME = 32                            ; its name, .ASCIC, 31 at most
+; A job's block, on its queue's QB_JOBS.
+JB_NEXT = 0
+JB_ENTRY = 4                            ; its entry number
+JB_QUEUE = 8                            ; its queue's block
+JB_HOLD = 12                            ; 1: held until released
+JB_FLAGS = 16                           ; QUI$M_JOB_NOTIFY, QUI$M_JOB_LOG_NULL
+JB_PID = 20                             ; the process that runs it, 0 before
+JB_UIC = 24                             ; its user's UIC
+JB_FINAL = 28                           ; its final status
+JB_ABORT = 32                           ; 1: DELETE_JOB deleted its process
+JB_AFTER = 36                           ; the time it may start, a quadword, 0 for any
+JB_SUBMIT = 44                          ; the time it came
+JB_USER = 52                            ; its user's name, 12 characters padded with blanks
+JB_NAME = 64                            ; its name, .ASCIC, 39 at most
+JB_FILE = 104                           ; its procedure, .ASCIC
+JB_LOG = 360                            ; its log file, .ASCIC, empty for the default
+JB_PARAM = 616                          ; P1 to P8, .ASCIC, 256 bytes each
+JB_SIZE = JB_PARAM+<8*256>
+; A SYNCHRONIZE waiter's block, on WAITERS.
+SW_NEXT = 0
+SW_ENTRY = 4                            ; the job it waits for
+SW_UNIT = 8                             ; the mailbox for its answer
+SW_INDEX = 12                           ; its JOB_STATUS_OUTPUT item's index, or -1
+SW_SIZE = 16                            ; and that item's buffer's size
+; A process's search, in CTXS.
+CX_PID = 0                              ; the process's
+CX_QFOUND = 4                           ; 1: its wildcard DISPLAY_QUEUE found one
+CX_JKEY = 8                             ; the last job DISPLAY_JOB gave: its class and entry (JOBKEY)
+CX_ENTRY = 12                           ; the last entry DISPLAY_ENTRY gave, 0 for none
+CX_EFOUND = 16                          ; 1: DISPLAY_ENTRY found one
+CX_FILE = 20                            ; the entry whose file DISPLAY_FILE gives, 0 for none
+CX_QNAME = 24                           ; the queue found last, .ASCIC, empty for none
+CX_SIZE = 56
+
+        .PSECT  DATA, NOEXE, WRT, LONG
+MBX:    .ASCID  "_MBA1:"                ; the job controller's mailbox
+CHAN:   .LONG   0                       ; JOB_CONTROL's channel to it
+RIOSB:  .BLKQ   1                       ; a read's: status, length, the writer's PID
+REQ:    .BLKB   MSGMAX                  ; the request read
+NITEMS: .LONG   0                       ; its items:
+ITEMS:  .BLKL   3*MAXITEMS              ; code, length and data's address each
+RBUF:   .BLKB   MSGMAX                  ; the answer: status, then the items filled in
+RPTR:   .LONG   0                       ; past them
+WBUF:   .BLKB   12                      ; a SYNCHRONIZE waiter's answer
+WHOPID: .LONG   0                       ; who asks: the PID,
+WHOITEMS:                               ; $GETJPI's items for the rest
+        .WORD   12, JPI$_USERNAME
+        .ADDRESS WHOUSER, 0
+        .WORD   4, JPI$_UIC
+        .ADDRESS WHOUIC, 0
+        .WORD   8, JPI$_CURPRIV
+        .ADDRESS WHOPRIV, 0
+        .LONG   0
+WHOUSER:.BLKB   12                      ; the username, padded with blanks,
+WHOUIC: .LONG   0                       ; the UIC
+WHOPRIV:.BLKQ   1                       ; and the privileges
+QMGR:   .LONG   0                       ; 1 while the queue manager runs
+QUEUES: .LONG   0                       ; the queues
+WAITERS:.LONG   0                       ; SYNCHRONIZE's waiters
+NEXTENT:.LONG   1                       ; the next entry number
+FREELIST:                               ; blocks given back
+        .LONG   0
+RANGE:  .BLKL   2                       ; $EXPREG's
+NOW:    .BLKQ   1                       ; the time, as of the request
+MINAFTER:                               ; the next job's time, for $SETIMR
+        .BLKQ   1
+CTXS:   .BLKB   NCTX*CX_SIZE            ; the searches
+CTXNEXT:.LONG   0                       ; the next slot to take
+QNAME:  .BLKB   32                      ; a queue's name, .ASCIC
+SNAME:  .BLKB   32                      ; a search's name, .ASCIC
+SUSER:  .BLKB   12                      ; a search's username, padded
+BATCH:  .ASCIC  "SYS$BATCH"             ; the default queue
+STAR:   .ASCIC  "*"                     ; the default search
+LOGINOUT:                               ; what a job's process runs first
+        .ASCID  "SYS$SYSTEM:LOGINOUT.EXE"
+ALLPRIV:.LONG   -1, -1                  ; and its privileges, until it logs in
+PRCDSC: .LONG   0                       ; its name, BATCH_entry
+        .ADDRESS PRCBUF
+PRCBUF: .BLKB   16
+FILEDSC:.LONG   0, 0                    ; its procedure
+SCHAN:  .LONG   0                       ; an answer's channel, to its mailbox
+SIOSB:  .BLKQ   1
+MBXDSC: .LONG   0                       ; and the mailbox's name, _MBAn:
+        .ADDRESS MBXBUF
+MBXBUF: .BLKB   16
+LINE:   .BLKB   512                     ; a /NOTIFY message
+LINEDSC:.LONG   0
+        .ADDRESS LINE
+USERDSC:.LONG   0, 0                    ; its user
+MSGDSC: .LONG   256                     ; a status's message
+        .ADDRESS MSGBUF
+MSGLEN: .WORD   0
+MSGBUF: .BLKB   256
+
+        .PSECT  CODE, EXE, LONG
+; The SJC$ and QUI$ functions, and the routine that does each: R0 = the
+; status of the answer, or 0 for none yet.
+SJCTAB: .LONG   SJC$_START_QUEUE_MANAGER, STARTQM
+        .LONG   SJC$_STOP_QUEUE_MANAGER, STOPQM
+        .LONG   SJC$_CREATE_QUEUE, CREATEQ
+        .LONG   SJC$_START_QUEUE, STARTQ
+        .LONG   SJC$_PAUSE_QUEUE, PAUSEQ
+        .LONG   SJC$_STOP_QUEUE, STOPQ
+        .LONG   SJC$_DELETE_QUEUE, DELETEQ
+        .LONG   SJC$_ENTER_FILE, ENTER
+        .LONG   SJC$_DELETE_JOB, DELETEJ
+        .LONG   SJC$_ALTER_JOB, ALTERJ
+        .LONG   SJC$_SYNCHRONIZE_JOB, SYNCJ
+        .LONG   0
+QUITAB: .LONG   QUI$_DISPLAY_QUEUE, DISPQ
+        .LONG   QUI$_DISPLAY_JOB, DISPJ
+        .LONG   QUI$_DISPLAY_ENTRY, DISPE
+        .LONG   QUI$_DISPLAY_FILE, DISPF
+        .LONG   QUI$_CANCEL_OPERATION, CANCEL
+        .LONG   0
+
+; START: reads MBA1:'s requests and termination messages, event flag 1,
+; and waits for a job's time, event flag 2, until the system stops.
+        .ENTRY  START, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
+        $ASSIGN_S DEVNAM=MBX, CHAN=CHAN
+        BLBS    R0, 10$
+        RET
+10$:    $QIO_S  EFN=#1, CHAN=CHAN, FUNC=#IO$_READVBLK, IOSB=RIOSB, P1=REQ, P2=#MSGMAX
+        BLBS    R0, 20$
+        RET
+20$:    $WFLOR_S EFN=#1, MASK=#^B110
+        $READEF_S EFN=#2, STATE=RANGE
+        CMPL    R0, #SS$_WASSET
+        BNEQ    30$
+        $CLREF_S EFN=#2                 ; a job's time
+        BSBW    SCHEDULE
+        BSBW    SETTIMER
+30$:    TSTW    RIOSB
+        BEQL    20$
+        BLBC    RIOSB, 10$
+        BSBW    PROCESS
+        BSBW    SCHEDULE
+        BSBW    SETTIMER
+        BRB     10$
+
+; PROCESS: does the message in REQ: a termination message, or a request,
+; which it answers, unless the answer waits.
+PROCESS:
+        .JSB_ENTRY
+        $GETTIM_S TIMADR=NOW
+        CMPW    REQ, #MSG$_DELPROC
+        BNEQ    10$
+        BSBW    JOBEND
+        RSB
+10$:    CMPW    REQ, #MSG$_SNDJBC
+        BEQL    20$
+        CMPW    REQ, #MSG$_GETQUI
+        BEQL    20$
+        RSB                             ; not ours
+20$:    BSBW    PARSE
+        BLBC    R0, 90$
+        MOVL    RIOSB+4, WHOPID
+        $GETJPIW_S PIDADR=WHOPID, ITMLST=WHOITEMS
+        BLBC    R0, 90$                 ; gone already
+        MOVAB   RBUF+4, RPTR
+        MOVAB   SJCTAB, R1
+        CMPW    REQ, #MSG$_SNDJBC
+        BEQL    30$
+        MOVAB   QUITAB, R1
+30$:    MOVL    #JBC$_JOBQUEDIS, R0     ; with the queue manager off, only its start
+        TSTL    QMGR
+        BNEQ    40$
+        CMPL    R1, #SJCTAB
+        BNEQ    80$
+        CMPL    REQ+4, #SJC$_START_QUEUE_MANAGER
+        BNEQ    80$
+40$:    MOVL    (R1)+, R2
+        BEQL    70$
+        MOVL    (R1)+, R3
+        CMPL    R2, REQ+4
+        BNEQ    40$
+        JSB     (R3)
+        TSTL    R0
+        BEQL    90$                     ; answered later
+        BRB     80$
+70$:    MOVL    #JBC$_INVFUNCOD, R0
+80$:    MOVL    R0, RBUF
+        MOVAB   RBUF, R1
+        SUBL3   R1, RPTR, R2
+        MOVZWL  REQ+2, R3
+        BSBW    SEND
+90$:    RSB
+
+; PARSE: REQ = a request, RIOSB its read's IOSB. Puts its items in ITEMS.
+; R0 = 1, or 0 for one that isn't whole.
+PARSE:
+        .JSB_ENTRY
+        CLRL    R0
+        CMPW    RIOSB+2, #8
+        BLSSU   90$
+        MOVZWL  RIOSB+2, R4
+        MOVAB   REQ, R3
+        ADDL2   R3, R4                  ; past it
+        ADDL2   #8, R3
+        CLRL    NITEMS
+        MOVAL   ITEMS, R2
+10$:    CMPL    R3, R4
+        BGEQU   80$
+        CMPL    NITEMS, #MAXITEMS
+        BGEQU   85$
+        MOVZWL  (R3)+, (R2)+
+        MOVZWL  (R3)+, R0
+        MOVL    R0, (R2)+
+        MOVL    R3, (R2)+
+        ADDL2   R0, R3
+        INCL    NITEMS
+        CMPL    R3, R4
+        BLEQU   10$
+        BRB     85$
+80$:    MOVL    #1, R0
+        RSB
+85$:    CLRL    R0
+90$:    RSB
+
+; ITEM: R0 = an item code. R1 = the request's item's data, R2 = its
+; length; R0 = 1, or 0 if the request hasn't it.
+ITEM:
+        .JSB_ENTRY  OUTPUT=<R1, R2>
+        MOVAL   ITEMS, R1
+        MOVL    NITEMS, R2
+        BEQL    80$
+10$:    CMPL    (R1), R0
+        BEQL    20$
+        ADDL2   #12, R1
+        SOBGTR  R2, 10$
+80$:    CLRL    R0
+        RSB
+20$:    MOVL    4(R1), R2
+        MOVL    8(R1), R1
+        MOVL    #1, R0
+        RSB
+
+; ITEML: R0 = an item code. R1 = the item's longword, R0 = 1, or both 0
+; if the request hasn't it.
+ITEML:
+        .JSB_ENTRY  OUTPUT=<R1>
+        BSBB    ITEM
+        BLBC    R0, 80$
+        CMPL    R2, #4
+        BLSSU   80$
+        MOVL    (R1), R1
+        RSB
+80$:    CLRQ    R0
+        RSB
+
+; ITEMSTR: R0 = an item code, R3 = where its string goes, .ASCIC, R4 =
+; the most it may have. R0 = 1, 0 if the request hasn't it, or
+; JBC$_INVPARLEN if it is longer.
+ITEMSTR:
+        .JSB_ENTRY
+        BSBB    ITEM
+        BLBC    R0, 90$
+        MOVL    #JBC$_INVPARLEN, R0
+        CMPL    R2, R4
+        BGTRU   90$
+        MOVB    R2, (R3)+
+        MOVC3   R2, (R1), (R3)
+        MOVL    #1, R0
+90$:    RSB
+
+; ITEMNAME: R0 = an item code, R3 = where its name goes, .ASCIC, R4 = the
+; most it may have. As ITEMSTR, in capitals, and JBC$_INVQUENAM for one
+; empty or too long.
+ITEMNAME:
+        .JSB_ENTRY
+        BSBB    ITEMSTR
+        BLBC    R0, 80$
+        MOVZBL  (R3), R2
+        BEQL    85$
+        MOVAB   1(R3), R1
+        BSBW    UPCASE
+        RSB
+80$:    CMPL    R0, #JBC$_INVPARLEN
+        BNEQ    90$
+85$:    MOVL    #JBC$_INVQUENAM, R0
+90$:    RSB
+
+; QUEUEARG: R0 = the queue's item code. Its name into QNAME, R0 = 1;
+; JBC$_MISREQPAR without it, or ITEMNAME's error.
+QUEUEARG:
+        .JSB_ENTRY
+        MOVAB   QNAME, R3
+        MOVL    #31, R4
+        BSBB    ITEMNAME
+        TSTL    R0
+        BNEQ    90$
+        MOVL    #JBC$_MISREQPAR, R0
+90$:    RSB
+
+; OUT: R0 = an item code, R1 = data, R2 = its length. Adds it to the
+; answer for each of the request's items of that code, as much as the
+; item's buffer takes.
+OUT:
+        .JSB_ENTRY
+        MOVL    R0, R6
+        MOVL    R1, R7
+        MOVL    R2, R8
+        CLRL    R9                      ; the item's index
+10$:    CMPL    R9, NITEMS
+        BGEQU   90$
+        MULL3   #12, R9, R4
+        MOVAB   ITEMS[R4], R4
+        CMPL    (R4), R6
+        BNEQ    50$
+        MOVL    4(R4), R2               ; its buffer's size
+        CMPL    R8, R2
+        BGEQU   20$
+        MOVL    R8, R2
+20$:    MOVAB   RBUF+MSGMAX-4, R3       ; room for it?
+        SUBL2   RPTR, R3
+        CMPL    R2, R3
+        BGTR    90$
+        MOVL    RPTR, R3
+        MOVW    R9, (R3)+
+        MOVW    R2, (R3)+
+        MOVC3   R2, (R7), (R3)
+        MOVL    R3, RPTR
+50$:    INCL    R9
+        BRB     10$
+90$:    RSB
+
+; OUTL: R0 = an item code, R1 = a longword: OUT.
+OUTL:
+        .JSB_ENTRY
+        PUSHL   R1
+        MOVL    SP, R1
+        MOVL    #4, R2
+        BSBB    OUT
+        ADDL2   #4, SP
+        RSB
+
+; OUTC: R0 = an item code, R1 = a .ASCIC string: OUT.
+OUTC:
+        .JSB_ENTRY
+        MOVZBL  (R1)+, R2
+        BSBB    OUT
+        RSB
+
+; SEND: R1 = a message, R2 = its length, R3 = a mailbox's unit. Writes
+; the message there, to _MBAn:, if there still is the mailbox.
+SEND:
+        .JSB_ENTRY
+        MOVL    R1, R6
+        MOVL    R2, R7
+        MOVL    R3, R1
+        MOVAB   MBXBUF, R3
+        MOVL    #^A/_MBA/, (R3)+
+        BSBW    DECIMAL
+        MOVB    #^A/:/, (R3)+
+        MOVAB   MBXBUF, R0
+        SUBL3   R0, R3, MBXDSC
+        CLRL    SCHAN
+        $ASSIGN_S DEVNAM=MBXDSC, CHAN=SCHAN
+        BLBC    R0, 90$
+        $QIOW_S CHAN=SCHAN, FUNC=#IO$_WRITEVBLK, IOSB=SIOSB, P1=(R6), P2=R7
+        $DASSGN_S CHAN=SCHAN
+90$:    RSB
+
+; DECIMAL: R1 = a number, R3 = where its digits go. R3 = past them.
+DECIMAL:
+        .JSB_ENTRY  OUTPUT=<R3>
+        CLRL    R2                      ; the digits, pushed
+10$:    DIVL3   #10, R1, R5
+        MULL3   #10, R5, R0
+        SUBL3   R0, R1, R0
+        ADDL3   #^A/0/, R0, -(SP)
+        INCL    R2
+        MOVL    R5, R1
+        BNEQ    10$
+20$:    MOVL    (SP)+, R0
+        MOVB    R0, (R3)+
+        SOBGTR  R2, 20$
+        RSB
+
+; UPCASE: R1 = a string, R2 = its length. Puts its letters in capitals.
+UPCASE:
+        .JSB_ENTRY
+        TSTL    R2
+        BEQL    90$
+10$:    CMPB    (R1), #^A/a/
+        BLSSU   20$
+        CMPB    (R1), #^A/z/
+        BGTRU   20$
+        SUBB2   #32, (R1)
+20$:    INCL    R1
+        SOBGTR  R2, 10$
+90$:    RSB
+
+; CMPSTR: R1 = a .ASCIC string, R2 = another. R0 = -1, 0 or 1 as the
+; first sorts before, with or after the second.
+CMPSTR:
+        .JSB_ENTRY
+        MOVZBL  (R1)+, R0
+        MOVZBL  (R2)+, R3
+        CMPC5   R0, (R1), #0, R3, (R2)
+        BEQL    10$
+        BLSSU   20$
+        MOVL    #1, R0
+        RSB
+10$:    CLRL    R0
+        RSB
+20$:    MNEGL   #1, R0
+        RSB
+
+; MATCH: R1 = a pattern, .ASCIC, where * stands for any characters and %
+; for one, R2 = a name, .ASCIC. R0 = 1 if it matches.
+MATCH:
+        .JSB_ENTRY
+        MOVZBL  (R1)+, R4               ; the pattern's length
+        MOVL    R1, R3
+        MOVZBL  (R2)+, R6               ; the name's
+        MOVL    R2, R5
+        CLRQ    R7                      ; where in each, R7 and R8
+        MNEGL   #1, R9                  ; the last * seen, none
+        CLRL    R10                     ; and where in the name it began
+10$:    CMPL    R8, R6
+        BGEQU   50$
+        CMPL    R7, R4
+        BGEQU   30$
+        MOVZBL  (R3)[R7], R0
+        CMPB    R0, #^A/%/
+        BEQL    20$
+        CMPB    R0, (R5)[R8]
+        BEQL    20$
+        CMPB    R0, #^A/*/
+        BNEQ    30$
+        MOVL    R7, R9
+        MOVL    R8, R10
+        INCL    R7
+        BRB     10$
+20$:    INCL    R7
+        INCL    R8
+        BRB     10$
+30$:    TSTL    R9                      ; back to the last *, a character further
+        BLSS    80$
+        ADDL3   #1, R9, R7
+        INCL    R10
+        MOVL    R10, R8
+        BRB     10$
+50$:    CMPL    R7, R4                  ; the name's done: only *s may be left
+        BGEQU   70$
+        CMPB    (R3)[R7], #^A/*/
+        BNEQ    80$
+        INCL    R7
+        BRB     50$
+70$:    MOVL    #1, R0
+        RSB
+80$:    CLRL    R0
+        RSB
+
+; WILD: R1 = a .ASCIC name. R0 = 1 if it has a * or a %.
+WILD:
+        .JSB_ENTRY
+        MOVZBL  (R1)+, R2
+        BEQL    80$
+10$:    CMPB    (R1), #^A/*/
+        BEQL    70$
+        CMPB    (R1)+, #^A/%/
+        BEQL    70$
+        SOBGTR  R2, 10$
+80$:    CLRL    R0
+        RSB
+70$:    MOVL    #1, R0
+        RSB
+
+; OPER: R0 = 1 if who asks has OPER, else JBC$_NOPRIV.
+OPER:
+        .JSB_ENTRY
+        MOVL    #1, R0
+        BBS     #PRV$V_OPER, WHOPRIV, 90$
+        MOVL    #JBC$_NOPRIV, R0
+90$:    RSB
+
+; OWNS: R7 = a job. R0 = 1 if who asks is its user or has OPER, else
+; JBC$_NOPRIV.
+OWNS:
+        .JSB_ENTRY
+        CMPC3   #12, JB_USER(R7), WHOUSER
+        BNEQ    10$
+        MOVL    #1, R0
+        RSB
+10$:    BSBB    OPER
+        RSB
+
+; ALLOC: R2 = a block, BLKSIZE bytes of 0. R0 = 1, or $EXPREG's error.
+ALLOC:
+        .JSB_ENTRY  OUTPUT=<R2>
+        MOVL    FREELIST, R2
+        BEQL    10$
+        MOVL    (R2), FREELIST
+        PUSHL   R2
+        MOVC5   #0, (R2), #0, #BLKSIZE, (R2)
+        MOVL    (SP)+, R2
+        MOVL    #1, R0
+        RSB
+10$:    $EXPREG_S PAGCNT=#1, RETADR=RANGE
+        MOVL    RANGE, R2               ; a new page: demand zero
+        RSB
+
+; FREE: R0 = a block. Gives it back.
+FREE:
+        .JSB_ENTRY
+        MOVL    FREELIST, (R0)
+        MOVL    R0, FREELIST
+        RSB
+
+; FINDQ: R1 = a queue's name, .ASCIC. R6 = its block, or 0.
+FINDQ:
+        .JSB_ENTRY  OUTPUT=<R6>
+        MOVL    R1, R8
+        MOVL    QUEUES, R6
+10$:    TSTL    R6
+        BEQL    90$
+        MOVL    R8, R1
+        MOVAB   QB_NAME(R6), R2
+        BSBW    CMPSTR
+        TSTL    R0
+        BEQL    90$
+        MOVL    QB_NEXT(R6), R6
+        BRB     10$
+90$:    RSB
+
+; FINDJ: R0 = an entry number. R7 = its job, R6 = the job's queue, or
+; both 0.
+FINDJ:
+        .JSB_ENTRY  OUTPUT=<R6, R7>
+        MOVL    QUEUES, R6
+10$:    TSTL    R6
+        BEQL    80$
+        MOVL    QB_JOBS(R6), R7
+20$:    TSTL    R7
+        BEQL    30$
+        CMPL    JB_ENTRY(R7), R0
+        BEQL    90$
+        MOVL    JB_NEXT(R7), R7
+        BRB     20$
+30$:    MOVL    QB_NEXT(R6), R6
+        BRB     10$
+80$:    CLRL    R7
+90$:    RSB
+
+; FINDPID: R0 = a PID. R7 = the job its process runs, R6 = the job's
+; queue, or both 0.
+FINDPID:
+        .JSB_ENTRY  OUTPUT=<R6, R7>
+        MOVL    QUEUES, R6
+10$:    TSTL    R6
+        BEQL    80$
+        MOVL    QB_JOBS(R6), R7
+20$:    TSTL    R7
+        BEQL    30$
+        CMPL    JB_PID(R7), R0
+        BEQL    90$
+        MOVL    JB_NEXT(R7), R7
+        BRB     20$
+30$:    MOVL    QB_NEXT(R6), R6
+        BRB     10$
+80$:    CLRL    R7
+90$:    RSB
+
+; JOBSTATE: R7 = a job. R1 = its QUI$M_JOB_ status: EXECUTING, HOLDING,
+; TIMED_RELEASE until its time, as of NOW, else PENDING.
+JOBSTATE:
+        .JSB_ENTRY  OUTPUT=<R1>
+        MOVL    #QUI$M_JOB_EXECUTING, R1
+        TSTL    JB_PID(R7)
+        BNEQ    90$
+        MOVL    #QUI$M_JOB_HOLDING, R1
+        TSTL    JB_HOLD(R7)
+        BNEQ    90$
+        EVAX_LDQ R0, NOW
+        EVAX_LDQ R1, JB_AFTER(R7)
+        EVAX_CMPULT R0, R1, R0
+        MOVL    #QUI$M_JOB_TIMED_RELEASE, R1
+        BLBS    R0, 90$
+        MOVL    #QUI$M_JOB_PENDING, R1
+90$:    RSB
+
+; JOBKEY: R7 = a job. R1 = the order DISPLAY_JOB gives it in: those
+; running first, then pending, waiting for their time, held, each by
+; entry number.
+JOBKEY:
+        .JSB_ENTRY  OUTPUT=<R1>
+        BSBB    JOBSTATE
+        CLRL    R0
+        CMPL    R1, #QUI$M_JOB_EXECUTING
+        BEQL    10$
+        INCL    R0
+        CMPL    R1, #QUI$M_JOB_PENDING
+        BEQL    10$
+        INCL    R0
+        CMPL    R1, #QUI$M_JOB_TIMED_RELEASE
+        BEQL    10$
+        INCL    R0
+10$:    ASHL    #16, R0, R1
+        BISL2   JB_ENTRY(R7), R1
+        RSB
+
+; QSTATUS: R6 = a queue. R1 = its QUI$M_QUEUE_ status: STOPPED or
+; PAUSED, else IDLE with no job running, BUSY with its limit running, or
+; AVAILABLE.
+QSTATUS:
+        .JSB_ENTRY  OUTPUT=<R1>
+        MOVL    QB_STATE(R6), R1
+        BNEQ    90$
+        MOVL    #QUI$M_QUEUE_IDLE, R1
+        TSTL    QB_RUN(R6)
+        BEQL    90$
+        MOVL    #QUI$M_QUEUE_BUSY, R1
+        CMPL    QB_RUN(R6), QB_LIMIT(R6)
+        BGEQ    90$
+        MOVL    #QUI$M_QUEUE_AVAILABLE, R1
+90$:    RSB
+
+; CONTEXT: R8 = who asks's search, a slot of its own, or the oldest
+; other's, cleared.
+CONTEXT:
+        .JSB_ENTRY  OUTPUT=<R8>
+        MOVAB   CTXS, R8
+        MOVL    #NCTX, R0
+10$:    CMPL    CX_PID(R8), WHOPID
+        BEQL    90$
+        ADDL2   #CX_SIZE, R8
+        SOBGTR  R0, 10$
+        MULL3   #CX_SIZE, CTXNEXT, R8
+        MOVAB   CTXS[R8], R8
+        INCL    CTXNEXT
+        CMPL    CTXNEXT, #NCTX
+        BLSSU   20$
+        CLRL    CTXNEXT
+20$:    MOVC5   #0, (R8), #0, #CX_SIZE, (R8)
+        MOVL    WHOPID, CX_PID(R8)
+90$:    RSB
+
+; START_QUEUE_MANAGER: the queue manager starts. OPER.
+STARTQM:
+        .JSB_ENTRY
+        BSBW    OPER
+        BLBC    R0, 90$
+        MOVL    #1, QMGR
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; STOP_QUEUE_MANAGER: the queue manager stops: no request but its start
+; is taken, and no job starts. OPER.
+STOPQM:
+        .JSB_ENTRY
+        BSBW    OPER
+        BLBC    R0, 90$
+        CLRL    QMGR
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; CREATE_QUEUE: QUEUE, a batch queue, BATCH, stopped unless CREATE_START,
+; with BASE_PRIORITY, 4 by default, JOB_LIMIT, 1, OWNER_UIC, [1,4], and
+; PROTECTION, VMS's (S:M,O:D,G:R,W:S); for a queue there is, those it
+; gives. OPER. JBC$_NOTSUPPORTED without BATCH: there are no print
+; queues.
+CREATEQ:
+        .JSB_ENTRY
+        BSBW    OPER
+        BLBC    R0, 90$
+        MOVL    #SJC$_QUEUE, R0
+        BSBW    QUEUEARG
+        BLBC    R0, 90$
+        MOVL    #SJC$_BATCH, R0
+        BSBW    ITEM
+        BLBS    R0, 5$
+        MOVL    #JBC$_NOTSUPPORTED, R0
+        BRB     90$
+5$:     MOVAB   QNAME, R1
+        BSBW    FINDQ
+        TSTL    R6
+        BNEQ    10$
+        BSBW    ALLOC
+        BLBC    R0, 90$
+        MOVL    R2, R6
+        MOVC3   #32, QNAME, QB_NAME(R6)
+        MOVL    #QUI$M_QUEUE_STOPPED, QB_STATE(R6)
+        MOVL    #4, QB_PRI(R6)
+        MOVL    #1, QB_LIMIT(R6)
+        MOVL    #^X10004, QB_OWNER(R6)
+        MOVL    #^XDE7B, QB_PROT(R6)       ; (S:M,O:D,G:R,W:S)
+        MOVL    QUEUES, QB_NEXT(R6)
+        MOVL    R6, QUEUES
+10$:    MOVL    #SJC$_BASE_PRIORITY, R0
+        BSBW    ITEML
+        BLBC    R0, 20$
+        MOVL    #JBC$_INVPARVAL, R0
+        CMPL    R1, #31
+        BGTRU   90$
+        MOVL    R1, QB_PRI(R6)
+20$:    MOVL    #SJC$_JOB_LIMIT, R0
+        BSBW    ITEML
+        BLBC    R0, 30$
+        MOVL    #JBC$_INVPARVAL, R0
+        TSTL    R1
+        BEQL    90$
+        CMPL    R1, #255
+        BGTRU   90$
+        MOVL    R1, QB_LIMIT(R6)
+30$:    MOVL    #SJC$_OWNER_UIC, R0
+        BSBW    ITEML
+        BLBC    R0, 40$
+        MOVL    R1, QB_OWNER(R6)
+40$:    MOVL    #SJC$_PROTECTION, R0
+        BSBW    ITEML
+        BLBC    R0, 50$
+        MOVL    R1, QB_PROT(R6)
+50$:    MOVL    #SJC$_CREATE_START, R0
+        BSBW    ITEM
+        BLBC    R0, 80$
+        CLRL    QB_STATE(R6)
+80$:    MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; QUEUEOP: R0 = 1, or OPER's error. With the queue QUEUE names: R6 =
+; its block; else JBC$_NOSUCHQUE, or QUEUEARG's error.
+QUEUEOP:
+        .JSB_ENTRY  OUTPUT=<R6>
+        BSBW    OPER
+        BLBC    R0, 90$
+        MOVL    #SJC$_QUEUE, R0
+        BSBW    QUEUEARG
+        BLBC    R0, 90$
+        MOVAB   QNAME, R1
+        BSBW    FINDQ
+        MOVL    #JBC$_NOSUCHQUE, R0
+        TSTL    R6
+        BEQL    90$
+        MOVL    #1, R0
+90$:    RSB
+
+; START_QUEUE: QUEUE starts, JBC$_STARTED if it has. OPER.
+STARTQ:
+        .JSB_ENTRY
+        BSBB    QUEUEOP
+        BLBC    R0, 90$
+        MOVL    #JBC$_STARTED, R0
+        TSTL    QB_STATE(R6)
+        BEQL    90$
+        CLRL    QB_STATE(R6)
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; PAUSE_QUEUE: QUEUE pauses: its jobs running go on, no other starts.
+; OPER.
+PAUSEQ:
+        .JSB_ENTRY
+        BSBB    QUEUEOP
+        BLBC    R0, 90$
+        TSTL    QB_STATE(R6)
+        BNEQ    80$
+        MOVL    #QUI$M_QUEUE_PAUSED, QB_STATE(R6)
+80$:    MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; STOP_QUEUE: QUEUE stops once the jobs running end: none starts. OPER.
+STOPQ:
+        .JSB_ENTRY
+        BSBB    QUEUEOP
+        BLBC    R0, 90$
+        MOVL    #QUI$M_QUEUE_STOPPED, QB_STATE(R6)
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; DELETE_QUEUE: QUEUE goes, with its jobs, which must not run:
+; JBC$_QUENOTSTOP unless it is stopped, JBC$_EXECUTING while one runs.
+; OPER.
+DELETEQ:
+        .JSB_ENTRY
+        BSBW    QUEUEOP
+        BLBC    R0, 90$
+        MOVL    #JBC$_QUENOTSTOP, R0
+        CMPL    QB_STATE(R6), #QUI$M_QUEUE_STOPPED
+        BNEQ    90$
+        MOVL    #JBC$_EXECUTING, R0
+        TSTL    QB_RUN(R6)
+        BNEQ    90$
+10$:    MOVL    QB_JOBS(R6), R7
+        BEQL    20$
+        MOVL    #JBC$_JOBDELETE, JB_FINAL(R7)
+        BSBW    JOBDONE
+        BRB     10$
+20$:    MOVAL   QUEUES, R1              ; take it off the list
+30$:    CMPL    (R1), R6
+        BEQL    40$
+        MOVL    (R1), R1
+        BRB     30$
+40$:    MOVL    QB_NEXT(R6), (R1)
+        MOVL    R6, R0
+        BSBW    FREE
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; ENTER_FILE: a job in QUEUE, SYS$BATCH by default, that runs
+; FILE_SPECIFICATION, a procedure, named JOB_NAME or after the file, with
+; PARAMETER_1 to 8, LOG_SPECIFICATION or NO_LOG_SPECIFICATION, HOLD,
+; AFTER_TIME and NOTIFY, as who asks; its entry number goes in
+; ENTRY_NUMBER_OUTPUT. JBC$_NOSUCHQUE, JBC$_MISREQPAR without a file,
+; JBC$_INVPARLEN for a string too long.
+ENTER:
+        .JSB_ENTRY
+        MOVL    #SJC$_QUEUE, R0
+        BSBW    QUEUEARG
+        BLBS    R0, 5$
+        CMPL    R0, #JBC$_MISREQPAR
+        BNEQ    3$
+        MOVC3   #10, BATCH, QNAME
+        BRB     5$
+3$:     BRW     90$
+5$:     MOVAB   QNAME, R1
+        BSBW    FINDQ
+        MOVL    #JBC$_NOSUCHQUE, R0
+        TSTL    R6
+        BEQL    3$
+        BSBW    ALLOC
+        BLBC    R0, 3$
+        MOVL    R2, R7
+        MOVL    #SJC$_FILE_SPECIFICATION, R0
+        MOVAB   JB_FILE(R7), R3
+        MOVL    #255, R4
+        BSBW    ITEMSTR
+        BLBS    R0, 10$
+        TSTL    R0
+        BNEQ    80$
+        MOVL    #JBC$_MISREQPAR, R0
+        BRB     80$
+10$:    MOVL    #SJC$_JOB_NAME, R0
+        MOVAB   JB_NAME(R7), R3
+        MOVL    #39, R4
+        BSBW    ITEMSTR
+        BLBS    R0, 20$
+        TSTL    R0
+        BNEQ    80$
+        BSBW    FILENAME
+20$:    MOVZBL  JB_NAME(R7), R2
+        MOVAB   JB_NAME+1(R7), R1
+        BSBW    UPCASE
+        MOVL    #SJC$_LOG_SPECIFICATION, R0
+        MOVAB   JB_LOG(R7), R3
+        MOVL    #255, R4
+        BSBW    ITEMSTR
+        BLBS    R0, 25$
+        TSTL    R0
+        BNEQ    80$
+25$:    MOVL    #SJC$_PARAMETER_1, R5   ; P1 to P8
+        MOVAB   JB_PARAM(R7), R3
+30$:    MOVL    R5, R0
+        MOVL    #255, R4
+        PUSHL   R3
+        BSBW    ITEMSTR
+        MOVL    (SP)+, R3
+        BLBS    R0, 35$
+        TSTL    R0
+        BNEQ    80$
+35$:    ADDL2   #256, R3
+        AOBLEQ  #SJC$_PARAMETER_8, R5, 30$
+        MOVL    #SJC$_NO_LOG_SPECIFICATION, R0
+        BSBW    ITEM
+        BLBC    R0, 40$
+        BISL2   #QUI$M_JOB_LOG_NULL, JB_FLAGS(R7)
+40$:    MOVL    #SJC$_NOTIFY, R0
+        BSBW    ITEM
+        BLBC    R0, 45$
+        BISL2   #QUI$M_JOB_NOTIFY, JB_FLAGS(R7)
+45$:    MOVL    #SJC$_HOLD, R0
+        BSBW    ITEM
+        BLBC    R0, 50$
+        MOVL    #1, JB_HOLD(R7)
+50$:    MOVL    #SJC$_AFTER_TIME, R0
+        BSBW    ITEM
+        BLBC    R0, 55$
+        CMPL    R2, #8
+        BLSSU   55$
+        MOVQ    (R1), JB_AFTER(R7)
+55$:    MOVC3   #12, WHOUSER, JB_USER(R7)
+        MOVL    WHOUIC, JB_UIC(R7)
+        MOVQ    NOW, JB_SUBMIT(R7)
+        MOVL    R6, JB_QUEUE(R7)
+        BSBW    NEWENTRY
+        MOVL    R0, JB_ENTRY(R7)
+        MOVAL   QB_JOBS(R6), R1         ; last on the queue: the entries rise
+60$:    TSTL    (R1)
+        BEQL    65$
+        MOVL    (R1), R1
+        BRB     60$
+65$:    MOVL    R7, (R1)
+        MOVL    #SJC$_ENTRY_NUMBER_OUTPUT, R0
+        MOVL    JB_ENTRY(R7), R1
+        BSBW    OUTL
+        MOVL    #JBC$_NORMAL, R0
+        RSB
+80$:    PUSHL   R0
+        MOVL    R7, R0
+        BSBW    FREE
+        MOVL    (SP)+, R0
+90$:    RSB
+
+; FILENAME: R7 = a job. Names it after its procedure's file name.
+FILENAME:
+        .JSB_ENTRY
+        MOVZBL  JB_FILE(R7), R2
+        MOVAB   JB_FILE+1(R7), R1
+        MOVL    R1, R3                  ; past the last ] or :
+        ADDL3   R1, R2, R4
+10$:    CMPL    R1, R4
+        BGEQU   20$
+        CMPB    (R1), #^X5D             ; ]
+        BEQL    15$
+        CMPB    (R1), #^A/>/
+        BEQL    15$
+        CMPB    (R1), #^A/:/
+        BNEQ    17$
+15$:    ADDL3   #1, R1, R3
+17$:    INCL    R1
+        BRB     10$
+20$:    MOVL    R3, R1                  ; up to the . or ;
+        CLRL    R2
+30$:    CMPL    R1, R4
+        BGEQU   40$
+        CMPB    (R1), #^A/./
+        BEQL    40$
+        CMPB    (R1), #59               ; a semicolon
+        BEQL    40$
+        INCL    R1
+        INCL    R2
+        BRB     30$
+40$:    CMPL    R2, #39
+        BLEQU   50$
+        MOVL    #39, R2
+50$:    MOVB    R2, JB_NAME(R7)
+        MOVC3   R2, (R3), JB_NAME+1(R7)
+        RSB
+
+; NEWENTRY: R0 = an entry number no job has, from NEXTENT, 1 to 9999.
+NEWENTRY:
+        .JSB_ENTRY
+10$:    MOVL    NEXTENT, R9
+        INCL    NEXTENT
+        CMPL    NEXTENT, #9999
+        BLEQ    20$
+        MOVL    #1, NEXTENT
+20$:    MOVL    R9, R0
+        BSBW    FINDJ
+        TSTL    R7
+        BNEQ    10$
+        MOVL    R9, R0
+        RSB
+
+; JOBARG: the job ENTRY_NUMBER names: R7 = its block, R6 = its queue's,
+; R0 = 1 if who asks is its user or has OPER; JBC$_MISREQPAR without
+; one, JBC$_NOSUCHJOB, or JBC$_NOPRIV.
+JOBARG:
+        .JSB_ENTRY  OUTPUT=<R6, R7>
+        MOVL    #SJC$_ENTRY_NUMBER, R0
+        BSBW    ITEML
+        BLBS    R0, 10$
+        MOVL    #JBC$_MISREQPAR, R0
+        RSB
+10$:    MOVL    R1, R0
+        BSBW    FINDJ
+        MOVL    #JBC$_NOSUCHJOB, R0
+        TSTL    R7
+        BEQL    90$
+        BSBW    OWNS
+90$:    RSB
+
+; DELETE_JOB: the job ENTRY_NUMBER names goes; one running, once its
+; process, which this deletes, has gone, with JBC$_JOBABORT.
+DELETEJ:
+        .JSB_ENTRY
+        BSBB    JOBARG
+        BLBC    R0, 90$
+        TSTL    JB_PID(R7)
+        BEQL    10$
+        MOVL    #1, JB_ABORT(R7)
+        $DELPRC_S PIDADR=JB_PID(R7)
+        BRB     80$
+10$:    MOVL    #JBC$_JOBDELETE, JB_FINAL(R7)
+        BSBW    JOBDONE
+80$:    MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; ALTER_JOB: the job ENTRY_NUMBER names, which mustn't be running, is
+; held with HOLD, released with NO_HOLD, named JOB_NAME, waits for
+; AFTER_TIME or not with NO_AFTER_TIME. JBC$_EXECUTING for one running.
+ALTERJ:
+        .JSB_ENTRY
+        BSBB    JOBARG
+        BLBC    R0, 90$
+        MOVL    #JBC$_EXECUTING, R0
+        TSTL    JB_PID(R7)
+        BNEQ    90$
+        MOVL    #SJC$_HOLD, R0
+        BSBW    ITEM
+        BLBC    R0, 10$
+        MOVL    #1, JB_HOLD(R7)
+10$:    MOVL    #SJC$_NO_HOLD, R0
+        BSBW    ITEM
+        BLBC    R0, 20$
+        CLRL    JB_HOLD(R7)
+20$:    MOVL    #SJC$_NO_AFTER_TIME, R0
+        BSBW    ITEM
+        BLBC    R0, 30$
+        CLRQ    JB_AFTER(R7)
+30$:    MOVL    #SJC$_AFTER_TIME, R0
+        BSBW    ITEM
+        BLBC    R0, 40$
+        CMPL    R2, #8
+        BLSSU   40$
+        MOVQ    (R1), JB_AFTER(R7)
+40$:    MOVL    #SJC$_JOB_NAME, R0
+        MOVAB   SNAME, R3
+        MOVL    #39, R4
+        BSBW    ITEMSTR
+        BLBS    R0, 50$
+        TSTL    R0
+        BNEQ    90$
+        BRB     80$
+50$:    MOVZBL  SNAME, R2
+        BEQL    80$
+        MOVAB   SNAME+1, R1
+        BSBW    UPCASE
+        MOVC3   #40, SNAME, JB_NAME(R7)
+80$:    MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; SYNCHRONIZE_JOB: answers once the job ENTRY_NUMBER names ends, or the
+; one of who asks named JOB_NAME in QUEUE, SYS$BATCH by default, with
+; its final status in JOB_STATUS_OUTPUT. JBC$_NOSUCHENT, JBC$_NOSUCHJOB
+; or JBC$_MISREQPAR at once.
+SYNCJ:
+        .JSB_ENTRY
+        MOVL    #SJC$_ENTRY_NUMBER, R0
+        BSBW    ITEML
+        BLBC    R0, 10$
+        MOVL    R1, R0
+        BSBW    FINDJ
+        TSTL    R7
+        BNEQ    40$
+        MOVL    #JBC$_NOSUCHENT, R0
+        RSB
+10$:    MOVL    #SJC$_JOB_NAME, R0
+        MOVAB   SNAME, R3
+        MOVL    #39, R4
+        BSBW    ITEMNAME
+        BLBS    R0, 20$
+        TSTL    R0
+        BNEQ    15$
+        MOVL    #JBC$_MISREQPAR, R0
+15$:    RSB
+20$:    MOVL    #SJC$_QUEUE, R0
+        BSBW    QUEUEARG
+        BLBS    R0, 25$
+        MOVC3   #10, BATCH, QNAME
+25$:    MOVAB   QNAME, R1
+        BSBW    FINDQ
+        MOVL    #JBC$_NOSUCHQUE, R0
+        TSTL    R6
+        BEQL    15$
+        MOVL    QB_JOBS(R6), R7         ; who asks's job of that name
+30$:    MOVL    #JBC$_NOSUCHJOB, R0
+        TSTL    R7
+        BEQL    15$
+        CMPC3   #12, JB_USER(R7), WHOUSER
+        BNEQ    35$
+        MOVAB   SNAME, R1
+        MOVAB   JB_NAME(R7), R2
+        BSBW    CMPSTR
+        TSTL    R0
+        BEQL    40$
+35$:    MOVL    JB_NEXT(R7), R7
+        BRB     30$
+40$:    BSBW    ALLOC
+        BLBC    R0, 15$
+        MOVL    JB_ENTRY(R7), SW_ENTRY(R2)
+        MOVZWL  REQ+2, SW_UNIT(R2)
+        MNEGL   #1, SW_INDEX(R2)
+        MOVAL   ITEMS, R1               ; its JOB_STATUS_OUTPUT item
+        CLRL    R3
+50$:    CMPL    R3, NITEMS
+        BGEQU   60$
+        CMPL    (R1), #SJC$_JOB_STATUS_OUTPUT
+        BNEQ    55$
+        MOVL    R3, SW_INDEX(R2)
+        MOVL    4(R1), SW_SIZE(R2)
+55$:    ADDL2   #12, R1
+        INCL    R3
+        BRB     50$
+60$:    MOVL    WAITERS, SW_NEXT(R2)
+        MOVL    R2, WAITERS
+        CLRL    R0                      ; the answer waits
+        RSB
+
+; DISPLAY_QUEUE: the queue SEARCH_NAME names, or with a wildcard, *
+; without one, or SEARCH_WILDCARD in SEARCH_FLAGS, the next it matches,
+; by name: its QUEUE_NAME, QUEUE_STATUS, QUEUE_FLAGS, BASE_PRIORITY,
+; JOB_LIMIT, OWNER_UIC and PROTECTION. It is the queue DISPLAY_JOB
+; looks in next. JBC$_NOSUCHQUE, or JBC$_NOMOREQUE past the last.
+DISPQ:
+        .JSB_ENTRY
+        BSBW    CONTEXT
+        MOVL    #QUI$_SEARCH_NAME, R0
+        MOVAB   SNAME, R3
+        MOVL    #31, R4
+        BSBW    ITEMNAME
+        BLBS    R0, 5$
+        TSTL    R0
+        BEQL    3$
+        RSB
+3$:     MOVW    STAR, SNAME             ; *
+5$:     MOVL    #QUI$_SEARCH_FLAGS, R0
+        BSBW    ITEML
+        BITL    #QUI$M_SEARCH_WILDCARD, R1
+        BNEQ    20$
+        MOVAB   SNAME, R1
+        BSBW    WILD
+        BLBS    R0, 20$
+        MOVAB   SNAME, R1               ; one queue
+        BSBW    FINDQ
+        MOVL    #JBC$_NOSUCHQUE, R0
+        TSTL    R6
+        BEQL    90$
+        BRB     40$
+20$:    CLRL    R6                      ; the first after the last found
+        MOVL    QUEUES, R7
+25$:    TSTL    R7
+        BEQL    35$
+        MOVAB   CX_QNAME(R8), R1
+        MOVAB   QB_NAME(R7), R2
+        BSBW    CMPSTR
+        CMPL    R0, #-1
+        BNEQ    30$
+        MOVAB   SNAME, R1
+        MOVAB   QB_NAME(R7), R2
+        BSBW    MATCH
+        BLBC    R0, 30$
+        TSTL    R6
+        BEQL    27$
+        MOVAB   QB_NAME(R7), R1
+        MOVAB   QB_NAME(R6), R2
+        BSBW    CMPSTR
+        CMPL    R0, #-1
+        BNEQ    30$
+27$:    MOVL    R7, R6
+30$:    MOVL    QB_NEXT(R7), R7
+        BRB     25$
+35$:    TSTL    R6
+        BNEQ    38$
+        MOVL    #JBC$_NOMOREQUE, R0
+        TSTL    CX_QFOUND(R8)
+        BNEQ    37$
+        MOVL    #JBC$_NOSUCHQUE, R0
+37$:    CLRB    CX_QNAME(R8)
+        CLRL    CX_QFOUND(R8)
+        RSB
+38$:    MOVL    #1, CX_QFOUND(R8)
+40$:    MOVC3   #32, QB_NAME(R6), CX_QNAME(R8)
+        CLRL    CX_JKEY(R8)
+        CLRL    CX_FILE(R8)
+        BSBW    FILLQ
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; FILLQ: R6 = a queue. Its items, in the answer.
+FILLQ:
+        .JSB_ENTRY
+        MOVL    #QUI$_QUEUE_NAME, R0
+        MOVAB   QB_NAME(R6), R1
+        BSBW    OUTC
+        BSBW    QSTATUS
+        MOVL    #QUI$_QUEUE_STATUS, R0
+        BSBW    OUTL
+        MOVL    #QUI$_QUEUE_FLAGS, R0
+        MOVL    #QUI$M_QUEUE_BATCH, R1
+        BSBW    OUTL
+        MOVL    #QUI$_BASE_PRIORITY, R0
+        MOVL    QB_PRI(R6), R1
+        BSBW    OUTL
+        MOVL    #QUI$_JOB_LIMIT, R0
+        MOVL    QB_LIMIT(R6), R1
+        BSBW    OUTL
+        MOVL    #QUI$_OWNER_UIC, R0
+        MOVL    QB_OWNER(R6), R1
+        BSBW    OUTL
+        MOVL    #QUI$_PROTECTION, R0
+        MOVL    QB_PROT(R6), R1
+        BSBW    OUTL
+        RSB
+
+; DISPLAY_JOB: the next job of the queue DISPLAY_QUEUE found last, in
+; JOBKEY's order, who asks's alone unless SEARCH_ALL_JOBS; with
+; SEARCH_THIS_JOB, the job who asks's process runs. Its items (FILLJ).
+; It is the job whose file DISPLAY_FILE gives. JBC$_NOQUECTX with no
+; queue, JBC$_NOMOREJOB past the last, JBC$_NOSUCHJOB with no job of its
+; own.
+DISPJ:
+        .JSB_ENTRY
+        BSBW    CONTEXT
+        MOVL    #QUI$_SEARCH_FLAGS, R0
+        BSBW    ITEML
+        MOVL    R1, R9
+        BITL    #QUI$M_SEARCH_THIS_JOB, R9
+        BEQL    10$
+        MOVL    WHOPID, R0
+        BSBW    FINDPID
+        MOVL    #JBC$_NOSUCHJOB, R0
+        TSTL    R7
+        BEQL    90$
+        BRB     60$
+10$:    MOVL    #JBC$_NOQUECTX, R0
+        TSTB    CX_QNAME(R8)
+        BEQL    90$
+        MOVAB   CX_QNAME(R8), R1
+        BSBW    FINDQ
+        MOVL    #JBC$_NOMOREJOB, R0
+        TSTL    R6
+        BEQL    90$
+        CLRL    R10                     ; the next: the least key past the last's
+        MNEGL   #1, R11
+        MOVL    QB_JOBS(R6), R7
+20$:    TSTL    R7
+        BEQL    50$
+        BITL    #QUI$M_SEARCH_ALL_JOBS, R9
+        BNEQ    25$
+        CMPC3   #12, JB_USER(R7), WHOUSER
+        BNEQ    40$
+25$:    BSBW    JOBKEY
+        CMPL    R1, CX_JKEY(R8)
+        BLEQU   40$
+        CMPL    R1, R11
+        BGEQU   40$
+        MOVL    R1, R11
+        MOVL    R7, R10
+40$:    MOVL    JB_NEXT(R7), R7
+        BRB     20$
+50$:    MOVL    R10, R7
+        BNEQ    55$
+        CLRL    CX_JKEY(R8)
+        MOVL    #JBC$_NOMOREJOB, R0
+        RSB
+55$:    MOVL    R11, CX_JKEY(R8)
+60$:    MOVL    JB_ENTRY(R7), CX_FILE(R8)
+        BSBW    FILLJ
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; DISPLAY_ENTRY: the job SEARCH_NUMBER names, or the next by entry
+; number of SEARCH_USERNAME's, who asks's by default. Its items (FILLJ).
+; It is the job whose file DISPLAY_FILE gives. JBC$_NOSUCHENT, or
+; JBC$_NOMOREENT past the last.
+DISPE:
+        .JSB_ENTRY
+        BSBW    CONTEXT
+        MOVL    #QUI$_SEARCH_NUMBER, R0
+        BSBW    ITEML
+        BLBC    R0, 10$
+        MOVL    R1, R0
+        BSBW    FINDJ
+        MOVL    #JBC$_NOSUCHENT, R0
+        TSTL    R7
+        BEQL    90$
+        BRB     60$
+10$:    MOVC3   #12, WHOUSER, SUSER
+        MOVL    #QUI$_SEARCH_USERNAME, R0
+        BSBW    ITEM
+        BLBC    R0, 15$
+        CMPL    R2, #12
+        BGTRU   15$
+        MOVC5   R2, (R1), #^A/ /, #12, SUSER
+        MOVAB   SUSER, R1
+        MOVL    #12, R2
+        BSBW    UPCASE
+15$:    CLRL    R10                     ; the least entry past the last's
+        MNEGL   #1, R11
+        MOVL    QUEUES, R6
+20$:    TSTL    R6
+        BEQL    50$
+        MOVL    QB_JOBS(R6), R7
+30$:    TSTL    R7
+        BEQL    45$
+        CMPC3   #12, JB_USER(R7), SUSER
+        BNEQ    40$
+        MOVL    JB_ENTRY(R7), R1
+        CMPL    R1, CX_ENTRY(R8)
+        BLEQU   40$
+        CMPL    R1, R11
+        BGEQU   40$
+        MOVL    R1, R11
+        MOVL    R7, R10
+40$:    MOVL    JB_NEXT(R7), R7
+        BRB     30$
+45$:    MOVL    QB_NEXT(R6), R6
+        BRB     20$
+50$:    MOVL    R10, R7
+        BNEQ    55$
+        MOVL    #JBC$_NOMOREENT, R0
+        TSTL    CX_EFOUND(R8)
+        BNEQ    52$
+        MOVL    #JBC$_NOSUCHENT, R0
+52$:    CLRQ    CX_ENTRY(R8)            ; and CX_EFOUND
+        RSB
+55$:    MOVL    R11, CX_ENTRY(R8)
+        MOVL    #1, CX_EFOUND(R8)
+60$:    MOVL    JB_ENTRY(R7), CX_FILE(R8)
+        BSBW    FILLJ
+        MOVL    #JBC$_NORMAL, R0
+90$:    RSB
+
+; FILLJ: R7 = a job. Its items, and its queue's name, status and flags,
+; in the answer.
+FILLJ:
+        .JSB_ENTRY
+        MOVL    #QUI$_ENTRY_NUMBER, R0
+        MOVL    JB_ENTRY(R7), R1
+        BSBW    OUTL
+        MOVL    #QUI$_JOB_NAME, R0
+        MOVAB   JB_NAME(R7), R1
+        BSBW    OUTC
+        MOVAB   JB_USER(R7), R1         ; the username, without its blanks
+        MOVL    #12, R2
+10$:    CMPB    -1(R1)[R2], #^A/ /
+        BNEQ    20$
+        SOBGTR  R2, 10$
+20$:    MOVL    #QUI$_USERNAME, R0
+        BSBW    OUT
+        MOVL    #QUI$_UIC, R0
+        MOVL    JB_UIC(R7), R1
+        BSBW    OUTL
+        BSBW    JOBSTATE
+        MOVL    #QUI$_JOB_STATUS, R0
+        BSBW    OUTL
+        MOVL    #QUI$_JOB_FLAGS, R0
+        MOVL    JB_FLAGS(R7), R1
+        BSBW    OUTL
+        MOVL    #QUI$_JOB_PID, R0
+        MOVL    JB_PID(R7), R1
+        BSBW    OUTL
+        MOVL    #QUI$_CONDITION_VECTOR, R0
+        MOVL    JB_FINAL(R7), R1
+        BSBW    OUTL
+        MOVL    #QUI$_AFTER_TIME, R0
+        MOVAB   JB_AFTER(R7), R1
+        MOVL    #8, R2
+        BSBW    OUT
+        MOVL    #QUI$_SUBMISSION_TIME, R0
+        MOVAB   JB_SUBMIT(R7), R1
+        MOVL    #8, R2
+        BSBW    OUT
+        MOVL    #QUI$_LOG_SPECIFICATION, R0
+        MOVAB   JB_LOG(R7), R1
+        BSBW    OUTC
+        MOVL    #QUI$_FILE_SPECIFICATION, R0
+        MOVAB   JB_FILE(R7), R1
+        BSBW    OUTC
+        MOVL    #QUI$_PARAMETER_1, R5
+        MOVAB   JB_PARAM(R7), R1
+30$:    MOVL    R5, R0
+        PUSHL   R1
+        BSBW    OUTC
+        MOVL    (SP)+, R1
+        ADDL2   #256, R1
+        AOBLEQ  #QUI$_PARAMETER_8, R5, 30$
+        MOVL    JB_QUEUE(R7), R6
+        BSBW    FILLQ
+        RSB
+
+; DISPLAY_FILE: the file of the job DISPLAY_JOB or DISPLAY_ENTRY gave
+; last, its FILE_SPECIFICATION; then JBC$_NOMOREFILE.
+DISPF:
+        .JSB_ENTRY
+        BSBW    CONTEXT
+        MOVL    CX_FILE(R8), R0
+        BEQL    80$
+        CLRL    CX_FILE(R8)
+        BSBW    FINDJ
+        TSTL    R7
+        BEQL    80$
+        MOVL    #QUI$_FILE_SPECIFICATION, R0
+        MOVAB   JB_FILE(R7), R1
+        BSBW    OUTC
+        MOVL    #JBC$_NORMAL, R0
+        RSB
+80$:    MOVL    #JBC$_NOMOREFILE, R0
+        RSB
+
+; CANCEL_OPERATION: who asks's search starts again.
+CANCEL:
+        .JSB_ENTRY
+        BSBW    CONTEXT
+        MOVC5   #0, (R8), #0, #CX_SIZE, (R8)
+        MOVL    WHOPID, CX_PID(R8)
+        MOVL    #JBC$_NORMAL, R0
+        RSB
+
+; SCHEDULE: each queue started, with the queue manager running, starts
+; its pending jobs, in the order they came, up to its job limit.
+SCHEDULE:
+        .JSB_ENTRY
+        TSTL    QMGR
+        BEQL    90$
+        $GETTIM_S TIMADR=NOW
+        MOVL    QUEUES, R6
+10$:    TSTL    R6
+        BEQL    90$
+        TSTL    QB_STATE(R6)
+        BNEQ    40$
+20$:    CMPL    QB_RUN(R6), QB_LIMIT(R6)
+        BGEQ    40$
+        MOVL    QB_JOBS(R6), R7
+30$:    TSTL    R7
+        BEQL    40$
+        BSBW    JOBSTATE
+        CMPL    R1, #QUI$M_JOB_PENDING
+        BEQL    35$
+        MOVL    JB_NEXT(R7), R7
+        BRB     30$
+35$:    BSBW    RUNJOB
+        BRB     20$
+40$:    MOVL    QB_NEXT(R6), R6
+        BRB     10$
+90$:    RSB
+
+; RUNJOB: R6 = a queue, R7 = a pending job of it. Its process,
+; BATCH_entry, at the queue's base priority, runs LOGINOUT with the
+; procedure as SYS$INPUT, and sends its termination message to MBA1:. A
+; job whose process can't be made ends with that error.
+RUNJOB:
+        .JSB_ENTRY
+        MOVAB   PRCBUF, R3
+        MOVL    #^A/BATC/, (R3)+
+        MOVW    #^A/H_/, (R3)+
+        MOVL    JB_ENTRY(R7), R1
+        BSBW    DECIMAL
+        MOVAB   PRCBUF, R0
+        SUBL3   R0, R3, PRCDSC
+        MOVZBL  JB_FILE(R7), FILEDSC
+        MOVAB   JB_FILE+1(R7), FILEDSC+4
+        $CREPRC_S PIDADR=JB_PID(R7), IMAGE=LOGINOUT, INPUT=FILEDSC, PRVADR=ALLPRIV, PRCNAM=PRCDSC, BASPRI=QB_PRI(R6), UIC=JB_UIC(R7), MBXUNT=#1, STSFLG=#BATCHFLAGS
+        BLBC    R0, 10$
+        INCL    QB_RUN(R6)
+        RSB
+10$:    CLRL    JB_PID(R7)
+        MOVL    R0, JB_FINAL(R7)
+        BSBW    JOBDONE
+        RSB
+
+; SETTIMER: the timer, event flag 2, set for the time of the first job
+; waiting for one, if any does.
+SETTIMER:
+        .JSB_ENTRY
+        $CANTIM_S REQIDT=#1
+        $GETTIM_S TIMADR=NOW
+        CLRQ    MINAFTER
+        MOVL    QUEUES, R6
+10$:    TSTL    R6
+        BEQL    50$
+        MOVL    QB_JOBS(R6), R7
+20$:    TSTL    R7
+        BEQL    40$
+        BSBW    JOBSTATE
+        CMPL    R1, #QUI$M_JOB_TIMED_RELEASE
+        BNEQ    30$
+        TSTL    MINAFTER+4
+        BEQL    25$
+        EVAX_LDQ R0, JB_AFTER(R7)
+        EVAX_LDQ R1, MINAFTER
+        EVAX_CMPULT R0, R1, R0
+        BLBC    R0, 30$
+25$:    MOVQ    JB_AFTER(R7), MINAFTER
+30$:    MOVL    JB_NEXT(R7), R7
+        BRB     20$
+40$:    MOVL    QB_NEXT(R6), R6
+        BRB     10$
+50$:    TSTL    MINAFTER+4
+        BEQL    90$
+        $SETIMR_S EFN=#2, DAYTIM=MINAFTER, REQIDT=#1
+90$:    RSB
+
+; JOBEND: REQ = a termination message. The job whose process it was
+; ends, with the process's final status, or JBC$_JOBABORT if DELETE_JOB
+; deleted it.
+JOBEND:
+        .JSB_ENTRY
+        MOVL    REQ+ACC$L_PID, R0
+        BEQL    90$
+        CMPL    R0, RIOSB+4             ; the process's own: no one else's says it ended
+        BNEQ    90$
+        BSBW    FINDPID
+        TSTL    R7
+        BEQL    90$
+        MOVL    REQ+ACC$L_FINALSTS, JB_FINAL(R7)
+        TSTL    JB_ABORT(R7)
+        BEQL    10$
+        MOVL    #JBC$_JOBABORT, JB_FINAL(R7)
+10$:    DECL    QB_RUN(R6)
+        BSBW    NOTIFY
+        BSBW    JOBDONE
+90$:    RSB
+
+; JOBDONE: R6 = a queue, R7 = a job of it, which ends. Its SYNCHRONIZE
+; waiters get its final status, and it goes.
+JOBDONE:
+        .JSB_ENTRY
+        MOVAL   WAITERS, R9
+10$:    MOVL    (R9), R10
+        BEQL    30$
+        CMPL    SW_ENTRY(R10), JB_ENTRY(R7)
+        BEQL    20$
+        MOVL    R10, R9
+        BRB     10$
+20$:    MOVL    #JBC$_NORMAL, WBUF      ; the answer, with JOB_STATUS_OUTPUT
+        MOVL    #4, R2
+        TSTL    SW_INDEX(R10)
+        BLSS    25$
+        CMPL    SW_SIZE(R10), #4
+        BLSSU   25$
+        MOVW    SW_INDEX(R10), WBUF+4
+        MOVW    #4, WBUF+6
+        MOVL    JB_FINAL(R7), WBUF+8
+        MOVL    #12, R2
+25$:    MOVAB   WBUF, R1
+        MOVL    SW_UNIT(R10), R3
+        BSBW    SEND
+        MOVL    SW_NEXT(R10), (R9)
+        MOVL    R10, R0
+        BSBW    FREE
+        BRB     10$
+30$:    MOVAL   QB_JOBS(R6), R1         ; the job goes
+40$:    CMPL    (R1), R7
+        BEQL    50$
+        MOVL    (R1), R1
+        BRB     40$
+50$:    MOVL    JB_NEXT(R7), (R1)
+        MOVL    R7, R0
+        BSBW    FREE
+        RSB
+
+; NOTIFY: R6 = a queue, R7 = a job of it that ended. With QUI$M_JOB_NOTIFY,
+; tells its user's terminals so, as VMS does, with two bells: Job NAME (queue Q, entry
+; N) completed, or terminated with error status and the status's
+; message.
+NOTIFY:
+        .JSB_ENTRY
+        BITL    #QUI$M_JOB_NOTIFY, JB_FLAGS(R7)
+        BNEQ    5$
+        RSB
+5$:     MOVAB   LINE, R3
+        MOVW    #^X0707, (R3)+          ; two bells first, as VMS's
+        MOVL    #^A/Job /, (R3)+
+        MOVAB   JB_NAME(R7), R1
+        BSBW    ADDC
+        MOVAB   QPART, R1
+        BSBW    ADDC
+        MOVAB   QB_NAME(R6), R1
+        BSBW    ADDC
+        MOVAB   EPART, R1
+        BSBW    ADDC
+        MOVL    JB_ENTRY(R7), R1
+        BSBW    DECIMAL
+        MOVB    #41, (R3)+              ; a right parenthesis
+        BLBC    JB_FINAL(R7), 10$
+        MOVAB   DONEMSG, R1
+        BSBW    ADDC
+        BRB     20$
+10$:    MOVAB   FAILMSG, R1
+        BSBW    ADDC
+        PUSHL   R3
+        $GETMSG_S MSGID=JB_FINAL(R7), MSGLEN=MSGLEN, BUFADR=MSGDSC
+        MOVL    (SP)+, R3
+        MOVB    #13, (R3)+
+        MOVB    #10, (R3)+
+        MOVZWL  MSGLEN, R0
+        MOVC3   R0, MSGBUF, (R3)
+20$:    MOVAB   LINE, R0
+        SUBL3   R0, R3, LINEDSC
+        MOVAB   JB_USER(R7), USERDSC+4
+        MOVL    #12, USERDSC
+        $BRKTHRUW_S MSGBUF=LINEDSC, SENDTO=USERDSC, SNDTYP=#BRK$C_USERNAME, REQID=#BRK$C_QUEUE
+        RSB
+
+; ADDC: R1 = a .ASCIC string, R3 = where it goes. R3 = past it.
+ADDC:
+        .JSB_ENTRY  OUTPUT=<R3>
+        MOVZBL  (R1)+, R0
+        MOVC3   R0, (R1), (R3)
+        RSB
+
+QPART:  .ASCIC  " (queue "
+EPART:  .ASCIC  ", entry "
+DONEMSG:.ASCIC  " completed"
+FAILMSG:.ASCIC  " terminated with error status"
+
+        .END    START

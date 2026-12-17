@@ -27,7 +27,7 @@ id = "bintim"
 title = "$BINTIM: text to a time, absolute or delta, with fields left out"
 status = "done"
 milestone = "m1"
-note = "numtim.b64, BLISS-64; SVCTEST checks it. PRD-0003 tier 1 #7: SUBMIT/AFTER needs it; SHOW TIME is left"
+note = "numtim.b64, BLISS-64; SVCTEST checks it. SUBMIT/AFTER, SHOW TIME and WAIT use it (ADR-0051)"
 
 [[feature]]
 id = "utc-forms"

@@ -25,7 +25,7 @@
         $UCBDEF
 
         .EXTERNAL F11$GL_VCB, FIL$FREEBLOCKS, FIL$MATCH, FIL$LOCK, FIL$UNLOCK
-        .EXTERNAL IOC$SEARCHDEV, IOC$CVT_DEVNAM, IOC$SCAN_IODB, IOC$GL_DEVLIST
+        .EXTERNAL IOC$SEARCHDEV, IOC$TRNDEVNAM, IOC$CVT_DEVNAM, IOC$SCAN_IODB, IOC$GL_DEVLIST
         .EXTERNAL EXE$PROBER_DSC, EXE$SETEF, EXE$CLREF, SCH$GL_CURPCB
 
 ; What $GETDVI copies of the device, on the kernel stack.
@@ -90,6 +90,8 @@ SNAP:
 ; $GETDVI efn, chan, devnam, itmlst, iosb, astadr, astprm, nullarg:
 ; returns what the item list asks about a device: the one devnam names,
 ; translated as $ASSIGN translates it (IOC$SEARCHDEV), or else chan's.
+; A file's name, or a process-permanent file's logical name, names its
+; device: what follows the colon is ignored, as on VMS.
 ; Each item is a buffer length and an item code, words, then the
 ; buffer's address and the address of a word for the length returned, or
 ; 0; a longword of 0 ends the list. A value is a longword, a string as
@@ -124,7 +126,29 @@ SNAP:
         BEQL    20$
         BSBW    EXE$PROBER_DSC
         BLBC    R0, 80$
+        MOVZWL  (R1), R2                ; translated,
+        MOVL    4(R1), R3
+        MOVL    R6, R4                  ; which uses R5-R7
+        BSBW    IOC$TRNDEVNAM
+        MOVL    R4, R6
+        CMPL    R2, #4                  ; a process-permanent file's: its device's
+        BLSSU   12$
+        CMPW    (R3), #^X1B
+        BNEQ    12$
+        ADDL2   #4, R3
+        SUBL2   #4, R2
+12$:    CLRL    R0                      ; to its first colon: a file's, its device's
+14$:    CMPL    R0, R2
+        BGEQU   16$
+        CMPB    (R3)[R0], #^A/:/
+        BEQL    16$
+        INCL    R0
+        BRB     14$
+16$:    PUSHL   R3
+        PUSHL   R0
+        MOVL    SP, R1
         BSBW    IOC$SEARCHDEV
+        ADDL2   #8, SP
         BLBC    R0, 80$
         MOVL    R1, R5
         BRB     30$

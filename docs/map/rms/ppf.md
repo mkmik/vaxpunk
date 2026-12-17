@@ -25,18 +25,18 @@ note = "PRD-0003 tier 1 #6: data lines go through a mailbox that replaces SYS$IN
 [[feature]]
 id = "indirect"
 title = "An image's $OPEN of SYS$OUTPUT or an OPEN's logical name reaches the open file"
-status = "todo"
+status = "wip"
 milestone = "m1"
 needs = ["#cli-files", "/exec/logical-names"]
-note = "dcl/file.mar ponytail: OPEN makes no ESC and IFI logical name"
+note = "ADR-0051: $OPEN and $CREATE of an ESC, NUL and IFI name, rms.mar's PPFOPEN, for a batch job's SYS$OUTPUT and SYS$ERROR; dcl/file.mar ponytail: OPEN makes no such name yet"
 
 [[feature]]
 id = "log-file"
 title = "SYS$OUTPUT and SYS$ERROR a disk file, as a batch job's log"
-status = "todo"
+status = "done"
 milestone = "m1"
 needs = ["#indirect", "/rms/core#devices"]
-note = "PRD-0003 Batch and print: SYS$OUTPUT a log file in SYS$LOGIN"
+note = "ADR-0051: dcl/batch.mar opens it; LIB$PUT_OUTPUT and $PUTMSG $PUT to it when $ASSIGN can't"
 
 [[feature]]
 id = "terminal"
@@ -70,10 +70,15 @@ data lines from the procedure that runs it. Image rundown closes the
 image's own files and leaves these.
 
 vaxpunk keeps the files DCL's `OPEN` opens across images, closing them
-only when the process ends (`PCB$L_CLIFILES`), but makes no logical name
-for them, so only DCL's file commands reach them. `SYS$INPUT` and
-`SYS$OUTPUT` are devices programs write with `$QIO`, and a procedure's
-data lines reach an image through a mailbox that takes `SYS$INPUT`'s
-place, for want of logical names' access modes and RMS on
-process-permanent files (PRD-0003 tier 1 #6). Batch log files
-(PRD-0003 step 9) need `SYS$OUTPUT` to be a disk file.
+only when the process ends (`PCB$L_CLIFILES`). In a batch job DCL opens
+the log file so and defines `SYS$OUTPUT` and `SYS$ERROR` as an escape,
+a null, its IFI and its name; RMS's `$OPEN` and `$CREATE` of such a name
+give an image the open file, and `LIB$PUT_OUTPUT` and `$PUTMSG` `$PUT`
+to it when `$ASSIGN` refuses it
+([ADR-0051](../../adr/0051-batch-jobs-and-the-job-controller.md)).
+DCL's `OPEN` makes no such name yet, so only DCL's file commands reach
+those files. On a terminal, `SYS$INPUT` and `SYS$OUTPUT` are devices
+programs write with `$QIO`, and a procedure's data lines reach an image
+through a mailbox that takes `SYS$INPUT`'s place, for want of logical
+names' access modes and RMS on process-permanent files (PRD-0003 tier 1
+#6).

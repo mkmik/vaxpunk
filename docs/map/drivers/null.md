@@ -5,7 +5,7 @@ aka = ["NLA0:", "NL:", "NLDRIVER", "_NLA0:", "null device"]
 kind = "core"
 intent = "aspiration"
 research = "done"
-status = "todo"
+status = "wip"
 
 [[needs]]
 on = "/exec/qio"
@@ -20,6 +20,11 @@ NL: file` makes an empty file; detached processes are often created
 with it as their input and output. It is a record device
 RMS opens like a file.
 
-vaxpunk has none. A driver is one FDT routine and a UCB in `qio.mar`'s
-list, and RMS would need to open a record device that isn't a disk or a
-terminal.
+vaxpunk's is `nldriver.mar`, made for batch jobs (ADR-0051): a job
+submitted with `/NOLOG_FILE` has `SYS$OUTPUT` and `SYS$ERROR` on
+`_NLA0:`. `$QIO` to it works as VMS's: writes succeed and reads end
+with `SS$_ENDOFFILE`. `SHOW DEVICES` lists it only when asked by name,
+`SHOW DEVICES NLA0`.
+
+Left: RMS opens only disk files and process-permanent files, so `COPY
+file NL:`, `TYPE NL:` and `/OUTPUT=NL:` end with `RMS-F-DEV`.

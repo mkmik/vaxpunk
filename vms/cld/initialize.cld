@@ -1,5 +1,6 @@
 ! INITIALIZE device label [/OWNER_UIC=uic] [/PROTECTION=(code[,...])] [/SIZE=n]:
-! INIT.EXE writes an empty volume.
+! INIT.EXE writes an empty volume. INITIALIZE/QUEUE/BATCH q: QUEMAN.EXE
+! makes a batch queue, or gives one new values.
 define verb INITIALIZE
 	image INIT
 	parameter P1, label=DEVICE, prompt="Device", value(required)
@@ -7,3 +8,13 @@ define verb INITIALIZE
 	qualifier OWNER_UIC, value(required, type=$uic)
 	qualifier PROTECTION, value(required, list)
 	qualifier SIZE, value(required, type=$number)
+	qualifier QUEUE, nonnegatable, syntax=INIT_QUEUE
+
+define syntax INIT_QUEUE
+	image QUEMAN
+	parameter P1, label=QUEUE_NAME, prompt="Queue", value(required)
+	qualifier QUEUE, nonnegatable, syntax=INIT_QUEUE
+	qualifier BATCH
+	qualifier START
+	qualifier BASE_PRIORITY, value(required)
+	qualifier JOB_LIMIT, value(required)

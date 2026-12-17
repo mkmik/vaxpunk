@@ -211,6 +211,7 @@ define type SET_OPTIONS
 	keyword CONTROL, negatable, value(list, type=CONTROL_OPTIONS)
 	keyword DEFAULT, syntax=SET_DEFAULT
 	keyword DIRECTORY, syntax=SET_DIRECTORY
+	keyword ENTRY, syntax=SET_ENTRY
 	keyword FILE, syntax=SET_FILE
 	keyword HOST, syntax=SET_HOST
 	keyword PASSWORD, syntax=SET_PASSWORD
@@ -326,6 +327,17 @@ define syntax SET_FILE
 	qualifier VERSION_LIMIT, nonnegatable, value(type=$number)
 	disallow not (ATTRIBUTE or EXPIRATION_DATE or neg EXPIRATION_DATE or OWNER_UIC or VERSION_LIMIT)
 
+! SET ENTRY n [/HOLD] [/RELEASE] [/NAME=n] [/AFTER=time]: QUEMAN.EXE
+! changes a job that isn't running.
+define syntax SET_ENTRY
+	image QUEMAN
+	parameter P1, label=OPTION, value(required, type=SET_OPTIONS)
+	parameter P2, label=ENTRY, prompt="Entry", value(required)
+	qualifier AFTER, value(required)
+	qualifier HOLD
+	qualifier NAME, value(required)
+	qualifier RELEASE
+
 ! SET DIRECTORY/VERSION_LIMIT[=n] directory: SET.EXE gives the directory
 ! the default version limit its new names get.
 define syntax SET_DIRECTORY
@@ -381,17 +393,40 @@ define type SHOW_OPTIONS
 	keyword CPU, syntax=SHOW_CPU
 	keyword DEFAULT
 	keyword DEVICES, syntax=SHOW_DEVICES
+	keyword ENTRY, syntax=SHOW_ENTRY
 	keyword ERROR, syntax=SHOW_ERROR
 	keyword LOGICAL, syntax=SHOW_LOGICAL
 	keyword MEMORY, syntax=SHOW_MEMORY
 	keyword PROCESS, syntax=SHOW_IMAGE
+	keyword QUEUE, syntax=SHOW_QUEUE
 	keyword QUOTA, syntax=SHOW_QUOTA
 	keyword RMS_DEFAULT, syntax=SHOW_RMS_DEFAULT
 	keyword SECURITY, syntax=SHOW_SECURITY
 	keyword SYMBOL, syntax=SHOW_SYMBOL
 	keyword SYSTEM, syntax=SHOW_IMAGE
 	keyword TERMINAL, syntax=SHOW_TERMINAL
+	keyword TIME
 	keyword USERS, syntax=SHOW_USERS
+
+! SHOW QUEUE [q] [/FULL] [/ALL_JOBS] [/SUMMARY], SHOW ENTRY [n] [/FULL]
+! [/USER_NAME=u]: QUEMAN.EXE.
+define syntax SHOW_QUEUE
+	image QUEMAN
+	parameter P1, label=OPTION, value(required, type=SHOW_OPTIONS)
+	parameter P2, label=QUEUE_NAME
+	qualifier ALL_JOBS
+	qualifier BATCH
+	qualifier BRIEF
+	qualifier FULL
+	qualifier SUMMARY
+
+define syntax SHOW_ENTRY
+	image QUEMAN
+	parameter P1, label=OPTION, value(required, type=SHOW_OPTIONS)
+	parameter P2, label=ENTRY
+	qualifier BRIEF
+	qualifier FULL
+	qualifier USER_NAME, value(required)
 
 define syntax SHOW_DEVICES
 	parameter P1, label=OPTION, value(required, type=SHOW_OPTIONS)
@@ -500,6 +535,22 @@ define verb STOP
 	cliroutine STOP
 	parameter P1, label=PROCESS_NAME
 	qualifier IDENTIFICATION, value(required)
+	qualifier QUEUE, nonnegatable, syntax=STOP_QUEUE
+
+! STOP/QUEUE q pauses a queue, /NEXT stops it once its jobs end;
+! STOP/QUEUE/MANAGER stops the queue manager: QUEMAN.EXE.
+define syntax STOP_QUEUE
+	image QUEMAN
+	parameter P1, label=QUEUE_NAME, prompt="Queue", value(required)
+	qualifier QUEUE, nonnegatable, syntax=STOP_QUEUE
+	qualifier MANAGER, nonnegatable, syntax=STOP_MANAGER
+	qualifier NEXT
+
+define syntax STOP_MANAGER
+	image QUEMAN
+	noparameters
+	qualifier QUEUE, nonnegatable
+	qualifier MANAGER, nonnegatable, syntax=STOP_MANAGER
 
 ! TCPIP command: TCP/IP Services' management commands, which TCPIP.EXE
 ! parses with its own tables, sysexe/tcpip.cld; with none, it prompts
@@ -507,6 +558,11 @@ define verb STOP
 define verb TCPIP
 	image TCPIP
 	parameter P1, label=COMMAND, value(type=$rest_of_line)
+
+! WAIT delta-time: waits that long, [dddd-]hh:mm:ss.cc (dcl/batch.mar).
+define verb WAIT
+	cliroutine WAIT
+	parameter P1, label=TIME, prompt="Time", value(required)
 
 ! WRITE logical-name expression[,...]: writes a record to the file OPEN
 ! opened, or a line to SYS$OUTPUT or SYS$ERROR; /UPDATE rewrites the
