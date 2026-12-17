@@ -106,8 +106,8 @@ WAITBUF:.BLKB   40
 ; DCL$BATCH: in a batch job's process, opens the job's log file, as
 ; SYS$OUTPUT and SYS$ERROR, sets verify, and makes the first commands.
 ; R1 = them, each .ASCIC, a 0 after the last, or 0 in another process,
-; or -1 if the log file can't be opened, with R0 = why: the job ends
-; with that, before it writes anything. Uses R0-R9.
+; or -1 if the job's details or its log file can't be had, with R0 =
+; why: the job ends with that, before it writes anything. Uses R0-R9.
 DCL$BATCH::
         .JSB_ENTRY  SCRATCH=<R2, R3, R4, R5, R6, R7, R8, R9>
         $GETJPIW_S ITMLST=MODEITEM
@@ -115,13 +115,14 @@ DCL$BATCH::
         CMPL    MODE, #JPI$K_BATCH
         BNEQ    80$
         $GETQUIW_S FUNC=#QUI$_DISPLAY_JOB, ITMLST=QUIITEMS, IOSB=IOSB
-        BLBC    R0, 80$
-        BLBC    IOSB, 80$
+        BLBC    R0, 70$
+        MOVL    IOSB, R0
+        BLBC    R0, 70$
         BITL    #QUI$M_JOB_LOG_NULL, JFLAGS     ; no log: the null device
         BNEQ    20$
         BSBW    OPENLOG
         BLBS    R0, 30$
-        MNEGL   #1, R1
+70$:    MNEGL   #1, R1                  ; the job ends, with why
         RSB
 20$:    MOVW    #6, EQVITEM
         MOVC3   #6, NULLDEV, EQV

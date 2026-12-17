@@ -134,6 +134,7 @@ JBCARGS:                                ; and for MBA1:
         IFNPRIV SYSNAM, 80$
 22$:    BSBW    NEWMBX
         BLBC    R0, 80$
+        MOVL    PCB$L_PID(R4), UCB$L_PID(R5)    ; its owner, who made it
         TSTL    R7
         BEQL    40$
         SUBL2   #24, SP                 ; its name, _MBAn:, lognam's equivalence

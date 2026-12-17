@@ -111,10 +111,13 @@ OWNERITEM:                              ; $GETJPI's: the owner, if it is a subpr
         .ADDRESS OWNER, 0
         .WORD   4, JPI$_MODE            ; the mode, JPI$K_BATCH for a batch job's,
         .ADDRESS MODE, 0
-        .WORD   4, JPI$_UIC             ; and the UIC, a batch job's user's
+        .WORD   4, JPI$_UIC             ; the UIC, a batch job's user's,
         .ADDRESS MYUIC, 0
+        .WORD   4, JPI$_PRIB            ; and the base priority, a batch job's queue's
+        .ADDRESS PRIB, 0
         .LONG   0
 OWNER:  .LONG   0
+PRIB:   .LONG   0
 MODE:   .LONG   0
 MYUIC:  .LONG   0
 BATCHJOB:                               ; 1 in a batch job's process
@@ -320,7 +323,8 @@ SUBPROCESS:
         RET
 
 ; BATCH: in a batch job's process: the job's user, as $GETQUI says,
-; logs in, with BATCH in place of INTERACTIVE, without a terminal or a
+; logs in, with BATCH in place of INTERACTIVE, at the queue's base
+; priority, which JOB_CONTROL gave the process, without a terminal or a
 ; welcome.
 BATCH:  MOVL    #1, BATCHJOB
         CLRL    NAMLEN
@@ -340,6 +344,7 @@ BATCH:  MOVL    #1, BATCHJOB
         BSBW    DEFAULTS
         BLBC    R0, 80$
         BSBW    RIGHTS
+        MOVB    PRIB, REC+UAF$B_PRI     ; the queue's priority, not the user's, as VMS's
         $CMKRNL_S ROUTIN=G^EXE$LOGIN, ARGLST=KARGS
         BLBC    R0, 80$
         $EXIT_S #SS$_NORMAL

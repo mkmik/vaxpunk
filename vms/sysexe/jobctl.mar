@@ -8,8 +8,9 @@
 ; JOB_CONTROL. It reads the job controller's mailbox, MBA1:, which the
 ; executive made at boot, where $SNDJBC and $GETQUI write their requests
 ; (vecjbc.mar says how they look), and answers each in the mailbox the
-; request names. It finds who asks from the PID the mailbox driver gives
-; with the message: their username, UIC and privileges, with $GETJPI.
+; request names, if the one who asks made it: its owner, DVI$_PID. It
+; finds who asks from the PID the mailbox driver gives with the message:
+; their username, UIC and authorized privileges, with $GETJPI.
 ; Managing the queues and the queue manager takes OPER; changing or
 ; deleting a job, being its user or OPER.
 ;
@@ -41,7 +42,9 @@
 ; vaxpunk: one process for VMS's JOB_CONTROL and QUEUE_MANAGER; a job's
 ; process has its user's UIC but JOB_CONTROL's username and privileges
 ; until LOGINOUT logs it in as its user, which it asks for with $GETQUI,
-; VMS's SJC$_BATCH_SERVICE.
+; VMS's SJC$_BATCH_SERVICE. Privileges are the asker's authorized ones,
+; not those it has on when JOB_CONTROL reads the request: VMS's
+; $SNDJBC sends the current ones with it.
 ; ponytail: the queues and jobs are kept in memory, not in
 ; QMAN$MASTER.DAT, so SYSTARTUP_VMS.COM makes SYS$BATCH at each boot;
 ; one file a job; no print, generic or autostart queues, forms,
@@ -61,6 +64,7 @@
         $QUIDEF
         $JBCMSGDEF
         $JPIDEF
+        $DVIDEF
         $PRVDEF
         $PRCDEF
         $BRKDEF
@@ -106,6 +110,7 @@ SW_ENTRY = 4                            ; the job it waits for
 SW_UNIT = 8                             ; the mailbox for its answer
 SW_INDEX = 12                           ; its JOB_STATUS_OUTPUT item's index, or -1
 SW_SIZE = 16                            ; and that item's buffer's size
+SW_PID = 20                             ; who asked, whose mailbox it must be
 ; A process's search, in CTXS.
 CX_PID = 0                              ; the process's
 CX_QFOUND = 4                           ; 1: its wildcard DISPLAY_QUEUE found one
@@ -132,8 +137,8 @@ WHOITEMS:                               ; $GETJPI's items for the rest
         .ADDRESS WHOUSER, 0
         .WORD   4, JPI$_UIC
         .ADDRESS WHOUIC, 0
-        .WORD   8, JPI$_CURPRIV
-        .ADDRESS WHOPRIV, 0
+        .WORD   8, JPI$_AUTHPRIV         ; authorized: an installed image's
+        .ADDRESS WHOPRIV, 0              ; don't count, read this late
         .LONG   0
 WHOUSER:.BLKB   12                      ; the username, padded with blanks,
 WHOUIC: .LONG   0                       ; the UIC
@@ -150,6 +155,17 @@ MINAFTER:                               ; the next job's time, for $SETIMR
         .BLKQ   1
 CTXS:   .BLKB   NCTX*CX_SIZE            ; the searches
 CTXNEXT:.LONG   0                       ; the next slot to take
+CXPID:  .LONG   0                       ; a search's process, to see it's there
+CXITEMS:.WORD   4, JPI$_PID             ; $GETJPI's item for that
+        .ADDRESS CXPID2, 0
+        .LONG   0
+CXPID2: .LONG   0
+OWNERPID:                               ; SEND's: who asked,
+        .LONG   0
+MBXPID: .LONG   0                       ; and who made the mailbox
+PIDITEM:.WORD   4, DVI$_PID             ; $GETDVI's item for that
+        .ADDRESS MBXPID, 0
+        .LONG   0
 QNAME:  .BLKB   32                      ; a queue's name, .ASCIC
 SNAME:  .BLKB   32                      ; a search's name, .ASCIC
 SUSER:  .BLKB   12                      ; a search's username, padded
@@ -288,6 +304,7 @@ PROCESS:
         MOVAB   RBUF, R1
         SUBL3   R1, RPTR, R2
         MOVZWL  REQ+2, R3
+        MOVL    RIOSB+4, R4
         BSBW    SEND
 90$:    RSB
 
@@ -446,10 +463,13 @@ OUTC:
         BSBB    OUT
         RSB
 
-; SEND: R1 = a message, R2 = its length, R3 = a mailbox's unit. Writes
-; the message there, to _MBAn:, if there still is the mailbox.
+; SEND: R1 = a message, R2 = its length, R3 = a mailbox's unit, R4 =
+; who asked. Writes the message there, to _MBAn:, if there still is the
+; mailbox and who asked made it, its DVI$_PID: no one can have the
+; answers to another's requests sent to them.
 SEND:
         .JSB_ENTRY
+        MOVL    R4, OWNERPID
         MOVL    R1, R6
         MOVL    R2, R7
         MOVL    R3, R1
@@ -462,8 +482,15 @@ SEND:
         CLRL    SCHAN
         $ASSIGN_S DEVNAM=MBXDSC, CHAN=SCHAN
         BLBC    R0, 90$
+        CLRL    MBXPID
+        $GETDVIW_S CHAN=SCHAN, ITMLST=PIDITEM
+        BLBC    R0, 80$
+        TSTL    OWNERPID
+        BEQL    80$
+        CMPL    MBXPID, OWNERPID
+        BNEQ    80$
         $QIOW_S CHAN=SCHAN, FUNC=#IO$_WRITEVBLK, IOSB=SIOSB, P1=(R6), P2=R7
-        $DASSGN_S CHAN=SCHAN
+80$:    $DASSGN_S CHAN=SCHAN
 90$:    RSB
 
 ; DECIMAL: R1 = a number, R3 = where its digits go. R3 = past them.
@@ -722,8 +749,10 @@ QSTATUS:
         MOVL    #QUI$M_QUEUE_AVAILABLE, R1
 90$:    RSB
 
-; CONTEXT: R8 = who asks's search, a slot of its own, or the oldest
-; other's, cleared.
+; CONTEXT: R8 = who asks's search, a slot of its own, or a free one, or
+; a process's that has gone, or the oldest other's, cleared.
+; ponytail: more than NCTX processes searching at once take each
+; other's searches.
 CONTEXT:
         .JSB_ENTRY  OUTPUT=<R8>
         MOVAB   CTXS, R8
@@ -732,6 +761,16 @@ CONTEXT:
         BEQL    90$
         ADDL2   #CX_SIZE, R8
         SOBGTR  R0, 10$
+        MOVAB   CTXS, R8
+        MOVL    #NCTX, R9
+15$:    TSTL    CX_PID(R8)
+        BEQL    20$
+        MOVL    CX_PID(R8), CXPID
+        $GETJPIW_S PIDADR=CXPID, ITMLST=CXITEMS
+        CMPL    R0, #SS$_NONEXPR
+        BEQL    20$
+        ADDL2   #CX_SIZE, R8
+        SOBGTR  R9, 15$
         MULL3   #CX_SIZE, CTXNEXT, R8
         MOVAB   CTXS[R8], R8
         INCL    CTXNEXT
@@ -1115,7 +1154,15 @@ ALTERJ:
         MOVL    #JBC$_EXECUTING, R0
         TSTL    JB_PID(R7)
         BNEQ    90$
-        MOVL    #SJC$_HOLD, R0
+        CLRB    SNAME                   ; the name first: a bad one changes nothing
+        MOVL    #SJC$_JOB_NAME, R0
+        MOVAB   SNAME, R3
+        MOVL    #39, R4
+        BSBW    ITEMSTR
+        BLBS    R0, 5$
+        TSTL    R0
+        BNEQ    90$
+5$:     MOVL    #SJC$_HOLD, R0
         BSBW    ITEM
         BLBC    R0, 10$
         MOVL    #1, JB_HOLD(R7)
@@ -1133,15 +1180,7 @@ ALTERJ:
         CMPL    R2, #8
         BLSSU   40$
         MOVQ    (R1), JB_AFTER(R7)
-40$:    MOVL    #SJC$_JOB_NAME, R0
-        MOVAB   SNAME, R3
-        MOVL    #39, R4
-        BSBW    ITEMSTR
-        BLBS    R0, 50$
-        TSTL    R0
-        BNEQ    90$
-        BRB     80$
-50$:    MOVZBL  SNAME, R2
+40$:    MOVZBL  SNAME, R2
         BEQL    80$
         MOVAB   SNAME+1, R1
         BSBW    UPCASE
@@ -1176,6 +1215,8 @@ SYNCJ:
 20$:    MOVL    #SJC$_QUEUE, R0
         BSBW    QUEUEARG
         BLBS    R0, 25$
+        CMPL    R0, #JBC$_MISREQPAR     ; none: SYS$BATCH; a bad one is an error
+        BNEQ    15$
         MOVC3   #10, BATCH, QNAME
 25$:    MOVAB   QNAME, R1
         BSBW    FINDQ
@@ -1199,6 +1240,7 @@ SYNCJ:
         BLBC    R0, 15$
         MOVL    JB_ENTRY(R7), SW_ENTRY(R2)
         MOVZWL  REQ+2, SW_UNIT(R2)
+        MOVL    RIOSB+4, SW_PID(R2)
         MNEGL   #1, SW_INDEX(R2)
         MOVAL   ITEMS, R1               ; its JOB_STATUS_OUTPUT item
         CLRL    R3
@@ -1654,6 +1696,7 @@ JOBDONE:
         MOVL    #12, R2
 25$:    MOVAB   WBUF, R1
         MOVL    SW_UNIT(R10), R3
+        MOVL    SW_PID(R10), R4
         BSBW    SEND
         MOVL    SW_NEXT(R10), (R9)
         MOVL    R10, R0

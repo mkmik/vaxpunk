@@ -252,8 +252,9 @@ interpreter. It is linked high in P1, which tells the executive it is one
   messages later. A `DEFINE/SYSTEM/NOLOG OPC$OPA0_ENABLE FALSE` before
   the `RUN` does it. Next, `RUN/DETACHED/PRIORITY=8/PROCESS_NAME=JOB_CONTROL
   SYS$SYSTEM:JOBCTL` creates the process `JOB_CONTROL`, the job
-  controller, which assigns a channel to `MBA1:` and waits there for
-  requests and for its batch jobs' termination messages
+  controller, which makes itself `MBA1:`'s owner, so `$SNDJBC` and
+  `$GETQUI` trust only its answers, assigns a channel to `MBA1:` and
+  waits there for requests and for its batch jobs' termination messages
   ([vms/sysexe/jobctl.mar](../vms/sysexe/jobctl.mar)). It keeps its
   queues in memory, so it starts with none. The ramdisk also holds TCP/IP's two
   files: the hosts database, `TCPIP$HOST.DAT`, which the first `TCPIP
@@ -512,7 +513,7 @@ interpreter. It is linked high in P1, which tells the executive it is one
   SYS$BATCH, entry n) started on SYS$BATCH`. `JOB_CONTROL` creates a
   process, `BATCH_n`, in batch mode, that runs `LOGINOUT.EXE` with the
   procedure as its input. `LOGINOUT` asks `$GETQUIW` whose job it is and
-  logs that user in; DCL then creates the log file, `SYS$LOGIN:name.LOG`
+  logs that user in, at the queue's base priority; DCL then creates the log file, `SYS$LOGIN:name.LOG`
   or `/LOG_FILE`'s, defines `SYS$OUTPUT` and `SYS$ERROR` as it, and runs
   `SYLOGIN.COM`, `LOGIN.COM` and the procedure with verify on, then
   `LOGOUT`, whose `job terminated` line ends the log. The process's

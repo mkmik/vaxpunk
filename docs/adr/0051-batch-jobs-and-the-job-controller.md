@@ -60,11 +60,20 @@ afresh each time.
    answers `JBC$_JOBQUEDIS` if no one else has a channel to it, makes a
    temporary mailbox for the answer, and writes a request: the message
    type, `MSG$_SNDJBC` or `MSG$_GETQUI`, the reply mailbox's unit, the
-   function, and each item's code, length and buffer. The answer is the
-   status, which goes in the IOSB, and the items filled in. `JOB_CONTROL`
-   learns who asks from the PID the mailbox driver keeps with each
-   message, and their username, UIC and privileges with `$GETJPI`, so no
-   one can ask in another's name.
+   function, and each item's code, length and buffer: the buffer's bytes
+   for an item `JOB_CONTROL` reads, zeros for one it fills in, so a
+   caller's old output buffers don't land in a mailbox others can read.
+   The answer is the status, which goes in the IOSB, and the items
+   filled in. `JOB_CONTROL` learns who asks from the PID the mailbox
+   driver keeps with each message, and their username, UIC and
+   authorized privileges with `$GETJPI`, so no one can ask in another's
+   name. It writes the answer only to a reply mailbox the asker made: a
+   mailbox now keeps its creator's PID, which `DVI$_PID` gives. The
+   other way round, `JOB_CONTROL` makes itself `MBA1:`'s owner, the
+   UCB's `UCB$L_PID`, with `$CMKRNL` when it starts, and the services
+   take an answer only from that PID, which `$GETDVI`'s `DVI$_PID`
+   gives; another process's message in the reply mailbox is dropped. A
+   request `JOB_CONTROL` can't parse is answered with `SS$_BADPARAM`.
 3. **The job controller.** `JOBCTL.EXE`, the process `JOB_CONTROL`,
    keeps the queues and jobs in blocks of memory it takes with
    `$EXPREG`. `START/QUEUE/MANAGER` and `INITIALIZE/QUEUE/BATCH/START
@@ -74,8 +83,10 @@ afresh each time.
    `PRC$M_DETACH`, named `BATCH_entry`, with the submitter's UIC,
    `SYS$INPUT` the procedure, the queue's base priority, its termination
    mailbox `MBA1:`. A job with a
-   time waits for it on a `$SETIMR`. A termination message, trusted only
-   from the process it is about, ends the job: its `SYNCHRONIZE`
+   time waits for it on a `$SETIMR`. A termination message ends the job
+   only if the process it is about sent it, which the mailbox's PID says,
+   and that process has gone, which `$GETJPI` says, as it has once
+   rundown sends the message, so a running job can't end itself early: its `SYNCHRONIZE`
    requests are answered then, with its final status, and `/NOTIFY`
    sends `Job name (queue q, entry n) completed` with `$BRKTHRU`.
 4. **The process.** `$CREPRC` makes a process with `PRC$M_BATCH` mode
@@ -84,17 +95,20 @@ afresh each time.
    (`QUI$_DISPLAY_JOB` with `QUI$M_SEARCH_THIS_JOB`), finds the record in
    `SYSUAF.DAT`, refuses it unless its UIC is the one `JOB_CONTROL` gave
    the process, and logs in with the rights identifier `BATCH`, without a
-   welcome.
+   welcome, at the queue's base priority, not the user's. A process whose
+   `$GETQUI` fails ends there.
 5. **The log.** DCL, in a batch process, asks `$GETQUI` for the job's
    name, flags, log file and parameters, creates the log file and
    defines `SYS$OUTPUT` and `SYS$ERROR` in the process table as escape,
    null, the IFI and the resultant name. It turns verify on and runs
    `@SYS$MANAGER:SYLOGIN`, `@SYS$LOGIN:LOGIN`, the procedure with the
    parameters as P1 to P8, and `LOGOUT`, whose `job terminated` line
-   ends the log. A job submitted with `/NOLOG_FILE` has no log: its
+   ends the log. A log file that can't be made ends the job, with the
+   RMS error as its final status, before it runs anything. A job submitted with `/NOLOG_FILE` has no log: its
    `SYS$OUTPUT` and `SYS$ERROR` are the null device, `_NLA0:`, as on
    VMS. `NLA0:` is new: a driver, `nldriver.mar`, whose writes succeed
-   and whose reads end with `SS$_ENDOFFILE`.
+   and whose reads end with `SS$_ENDOFFILE`, of class `DC$_MAILBOX`,
+   type `DT$_NULL` and with `DEV$M_MBX`, as VMS's.
 6. **Indirect access in RMS.** `$OPEN` and `$CREATE` of a name that
    translates to such a value, whose IFI is one of the process's
    command interpreter files, give the caller that file: the IFI with bit
@@ -160,17 +174,24 @@ afresh each time.
   or `OPER`.
 - Mailboxes have no protection mask yet (PRD-0003 tier 1 #1). Anyone
   can write to `MBA1:`, but only in their own name, and can read
-  requests meant for `JOB_CONTROL`, which then go unanswered. A process
-  that writes to another's reply mailbox before `JOB_CONTROL` does can
-  forge its answer: the services keep each item within the caller's
-  list and buffer, and `LOGINOUT` logs in only a user whose UIC is the
-  one `JOB_CONTROL` gave the process, so a forged answer can't make a
-  job run as someone else, but can change a job's parameters or log
-  file name. Mailbox protection closes it.
+  requests meant for `JOB_CONTROL`, which then go unanswered. Answers
+  can't be forged, since only `MBA1:`'s owner's count, and `LOGINOUT`
+  also logs in only a user whose UIC is the one `JOB_CONTROL` gave the
+  process. Someone who fills `MBA1:` can make a job's termination
+  message be lost, as any write to a full mailbox is: that job then
+  stays executing to `JOB_CONTROL`, where VMS's ends it with
+  `JBC$_INTERNALERROR`. Mailbox protection closes both.
 - A process-permanent file is open for the process's life; an image
   reaches it only through RMS. Programs that write `SYS$OUTPUT` with
   `$QIO` themselves, and `LIB$GET_INPUT`, which reads `SYS$INPUT` so,
   still fail in a batch job. DCL's own `OPEN` makes no such logical name
   yet (`t8y:/rms/ppf#indirect`).
 - `$GETQUI`'s search context is the job controller's, one per process
-  that asks, so its `contxt` argument is ignored.
+  that asks, so its `contxt` argument is ignored. A slot whose process
+  has gone is reused first; with more than 16 searching at once, the
+  oldest search starts again.
+- `JOB_CONTROL` checks the asker's authorized privileges, read with
+  `$GETJPI` when the request arrives; VMS's `$SNDJBC` sends the current
+  ones with the request.
+- `MBA1:` has an owner, `JOB_CONTROL`, which `$GETDVI`'s `DVI$_PID`
+  shows; VMS's has none.
