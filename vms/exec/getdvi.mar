@@ -47,7 +47,8 @@ DV_REFC = 88
 DV_ERRCNT = 92
 DV_VCB = 96                             ; a disk's VCB, or 0
 DV_VALUE = 100                          ; a value item's, for ITEM to return
-DV_K_LENGTH = 104
+DV_PID = 104                            ; UCB$L_PID
+DV_K_LENGTH = 108
 NAMSIZ = 24                             ; a name's room
 
         .PSECT  $CODE$
@@ -71,6 +72,7 @@ SNAP:
         MOVZWL  UCB$W_REFC(R5), DV_REFC(R6)
         MOVZWL  UCB$W_ERRCNT(R5), DV_ERRCNT(R6)
         MOVL    UCB$L_VCB(R5), DV_VCB(R6)
+        MOVL    UCB$L_PID(R5), DV_PID(R6)
         CLRL    DV_PHYLEN(R6)           ; a terminal's physical one:
         CMPB    UCB$B_DEVCLASS(R5), #DC$_TERM
         BNEQ    90$
@@ -104,12 +106,14 @@ SNAP:
 ; DVI$_DEVCHAR2, DVI$_DEVCLASS, DVI$_DEVTYPE, DVI$_DEVBUFSIZ,
 ; DVI$_DEVDEPEND, DVI$_DEVDEPEND2 and DVI$_DEVDEPEND3, which are a
 ; terminal's characteristics, as IO$_SENSEMODE gives them, DVI$_UNIT,
-; DVI$_REFCNT, DVI$_ERRCNT, DVI$_STS, DEVCHAR's bits DVI$_AVL, DVI$_MNT,
-; DVI$_ALL and DVI$_SWL, and DVI$_DEVNAM, the device's name, _DDCU:; a
-; mounted volume's, from its VCB: DVI$_VOLNAM, DVI$_FREEBLOCKS
-; (FIL$FREEBLOCKS), DVI$_CLUSTER and DVI$_MOUNTCNT; and a terminal's
-; DVI$_TT_PHYDEVNAM, its physical terminal: a virtual one's line's, none
-; while it is disconnected, any other's itself.
+; DVI$_PID, its owner's, DVI$_REFCNT, DVI$_ERRCNT, DVI$_STS, DEVCHAR's
+; bits DVI$_AVL, DVI$_MNT, DVI$_ALL and DVI$_SWL, and DVI$_DEVNAM, the
+; device's name, _DDCU:; a mounted volume's, from its VCB: DVI$_VOLNAM,
+; DVI$_FREEBLOCKS (FIL$FREEBLOCKS), DVI$_CLUSTER and DVI$_MOUNTCNT; and a
+; terminal's DVI$_TT_PHYDEVNAM, its physical terminal: a virtual one's
+; line's, none while it is disconnected, any other's itself.
+; vaxpunk: the job controller's mailbox, MBA1:, has an owner,
+; JOB_CONTROL, whose answers $SNDJBC and $GETQUI take (vecjbc.mar).
 ; ponytail: done at once, no AST; the items $DVIDEF lists.
         .ENTRY  EXE$GETDVI, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
         MOVL    20(AP), R0              ; the IOSB
@@ -131,7 +135,7 @@ SNAP:
         MOVL    R6, R4                  ; which uses R5-R7
         BSBW    IOC$TRNDEVNAM
         MOVL    R4, R6
-        CMPL    R2, #4                  ; a process-permanent file's: its device's
+        CMPL    R2, #4                  ; a process-permanent file's: its file's
         BLSSU   12$
         CMPW    (R3), #^X1B
         BNEQ    12$
@@ -139,16 +143,35 @@ SNAP:
         SUBL2   #4, R2
 12$:    CLRL    R0                      ; to its first colon: a file's, its device's
 14$:    CMPL    R0, R2
-        BGEQU   16$
+        BGEQU   15$
         CMPB    (R3)[R0], #^A/:/
-        BEQL    16$
+        BEQL    15$
         INCL    R0
         BRB     14$
-16$:    PUSHL   R3
+15$:    TSTL    R0                      ; a physical name's underscore,
+        BEQL    16$
+        CMPB    (R3), #^A/_/
+        BNEQ    16$
+        INCL    R3
+        DECL    R0
+16$:    CMPL    R0, #31
+        BLEQU   18$
+        MOVL    #SS$_IVDEVNAM, R0
+        BRB     80$
+18$:    SUBL2   #32, SP                 ; then the name with one, which
+        MOVB    #^A/_/, (SP)            ; IOC$SEARCHDEV doesn't translate again
+        CLRL    R1
+19$:    CMPL    R1, R0
+        BGEQU   21$
+        MOVB    (R3)[R1], 1(SP)[R1]
+        INCL    R1
+        BRB     19$
+21$:    INCL    R0
+        PUSHAB  (SP)
         PUSHL   R0
         MOVL    SP, R1
         BSBW    IOC$SEARCHDEV
-        ADDL2   #8, SP
+        ADDL2   #40, SP
         BLBC    R0, 80$
         MOVL    R1, R5
         BRB     30$
@@ -269,6 +292,9 @@ ITEM:
         BEQL    LONG
         MOVL    DV_REFC(R6), R0
         CMPL    R10, #DVI$_REFCNT
+        BEQL    LONG
+        MOVL    DV_PID(R6), R0
+        CMPL    R10, #DVI$_PID
         BEQL    LONG
         MOVL    DV_ERRCNT(R6), R0
         CMPL    R10, #DVI$_ERRCNT

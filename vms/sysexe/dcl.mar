@@ -448,7 +448,11 @@ DCL$PTABVEC::                           ; the process's tables, for CLI$$DCL_PAR
         BSBW    DCL$BATCH               ; a batch job's: its log, then its own
         TSTL    R1
         BEQL    8$
-        MOVL    R1, FIRSTP
+        CMPL    R1, #-1                 ; no log: the job ends with why
+        BNEQ    6$
+        MOVL    #1, ENDING
+        $EXIT_S R0
+6$:     MOVL    R1, FIRSTP
         BRB     8$
 7$:     BSBW    DCL$CTRLYON
 8$:     BSBW    DCL$SPAWNED             ; a subprocess SPAWN made: its context

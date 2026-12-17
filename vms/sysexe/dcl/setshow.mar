@@ -734,7 +734,7 @@ DCL$SHOWDEV::
 
 ; SCAN: lists the devices of DEVCLASS's class whose names match PATDSC's,
 ; or for -1 those of neither a disk's nor a terminal's, but mailboxes
-; and the null device unless PATDSC is a name, under their headings, if there are any. R7 =
+; unless PATDSC is a name, under their headings, if there are any. R7 =
 ; how many there were, and as many more. Uses R0-R6.
 SCAN:
         .JSB_ENTRY  OUTPUT=<R7>, SCRATCH=<R2, R3, R4, R5, R6>
@@ -758,8 +758,6 @@ SCAN:
         BNEQ    11$
         BITL    #DEV$M_MBX, V_CHAR
         BNEQ    10$
-        CMPL    V_CLASS, #DC$_MAILBOX   ; nor NLA0:, a mailbox's class without DEV$M_MBX
-        BEQL    10$
 11$:    TSTL    MOUNTED
         BEQL    12$
         TSTL    V_MNT

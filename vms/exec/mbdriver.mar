@@ -559,16 +559,14 @@ UNUSED:
         BRB     10$
 90$:    RSB
 
-; MAILBOX: R5 = a UCB. R0 = 1 if it is a mailbox's, else 0: of class
-; DC$_MAILBOX with DEV$M_MBX, which the null device, NLA0:, of that
-; class too as on VMS, hasn't. Keeps every other register.
+; MAILBOX: R5 = a UCB. R0 = 1 if it is a mailbox's, this driver's,
+; else 0: the null device, NLA0:, has a mailbox's class and DEV$M_MBX
+; too, as on VMS. Keeps every other register.
 MAILBOX:
         .JSB_ENTRY
         CLRL    R0
-        CMPB    UCB$B_DEVCLASS(R5), #DC$_MAILBOX
+        CMPL    UCB$L_DDT(R5), #MB$DDT
         BNEQ    10$
-        BITL    #DEV$M_MBX, UCB$L_DEVCHAR(R5)
-        BEQL    10$
         INCL    R0
 10$:    RSB
 

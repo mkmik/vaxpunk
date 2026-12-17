@@ -21,7 +21,7 @@ define verb SUBMIT
 define verb SYNCHRONIZE
 	image QUEMAN
 	parameter P1, label=JOB_NAME
-	qualifier ENTRY, value(required)
+	qualifier ENTRY, value(required, type=$number)
 	qualifier QUEUE, value(required)
 
 ! START/QUEUE q starts a queue, START/QUEUE/MANAGER the queue manager.

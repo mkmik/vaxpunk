@@ -1730,6 +1730,10 @@ MESSAGES:
         .ASCIC  "JBC"
         .ASCIC  "NOPRIV"
         .ASCIC  "insufficient privilege or queue protection violation"
+        .LONG   JBC$_NOQUESPACE
+        .ASCIC  "JBC"
+        .ASCIC  "NOQUESPACE"
+        .ASCIC  "no space in system job queue file"
         .LONG   JBC$_NOSUCHQUE
         .ASCIC  "JBC"
         .ASCIC  "NOSUCHQUE"

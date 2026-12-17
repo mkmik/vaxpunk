@@ -753,6 +753,7 @@ LITERAL
     DVI$_DEVBUFSIZ = 8,  ! a terminal's width, a disk's block size, a mailbox's longest message
     DVI$_DEVDEPEND = 10,  ! a terminal's TT$ bits, its page in the top byte
     DVI$_UNIT = 12,
+    DVI$_PID = 14,  ! its owner's PID: a terminal's process's; MBA1:'s, JOB_CONTROL
     DVI$_ERRCNT = 20,
     DVI$_DEVDEPEND2 = 28,  ! a terminal's TT2$ bits
     DVI$_REFCNT = 30,  ! the channels assigned to it
@@ -1999,6 +2000,7 @@ LITERAL
     JBC$_NOOPER = 272530,  ! operation requires OPER privilege
     JBC$_INVQUENAM = 294940,  ! invalid queue name
     JBC$_NOPRIV = 294946,  ! insufficient privilege or queue protection violation
+    JBC$_NOQUESPACE = 294962,  ! no space in system job queue file
     JBC$_NOSUCHQUE = 294970,  ! no such queue
     JBC$_NOSUCHJOB = 294978,  ! no such job
     JBC$_REFERENCED = 294994,  ! existing references prevent deletion

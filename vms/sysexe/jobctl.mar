@@ -34,14 +34,14 @@
 ; jobs, in the order they came: each in a process of its own,
 ; BATCH_entry, which $CREPRC makes with PRC$M_BATCH and the job's
 ; user's UIC, runs LOGINOUT and then DCL, as that user (loginout.mar,
-; dcl.mar), with the
-; procedure as SYS$INPUT, and sends its termination message here, to
-; MBA1:. Then the job's SYNCHRONIZE waiters are answered and, with
+; dcl.mar), with the procedure as SYS$INPUT, and sends its termination
+; message here, to MBA1:. Then the job's SYNCHRONIZE waiters are answered and, with
 ; NOTIFY, its user is told it ended, with $BRKTHRU. A job with a time
 ; waits for it, with $SETIMR.
-; vaxpunk: one process for VMS's JOB_CONTROL and QUEUE_MANAGER; a job
-; runs as SYSTEM until LOGINOUT logs it in as its user, which it asks
-; for with $GETQUI, VMS's SJC$_BATCH_SERVICE.
+; vaxpunk: one process for VMS's JOB_CONTROL and QUEUE_MANAGER; a job's
+; process has its user's UIC but JOB_CONTROL's username and privileges
+; until LOGINOUT logs it in as its user, which it asks for with $GETQUI,
+; VMS's SJC$_BATCH_SERVICE.
 ; ponytail: the queues and jobs are kept in memory, not in
 ; QMAN$MASTER.DAT, so SYSTARTUP_VMS.COM makes SYS$BATCH at each boot;
 ; one file a job; no print, generic or autostart queues, forms,
@@ -49,7 +49,10 @@
 ; protection are kept and shown, not checked; searches scan every queue
 ; and job (t8y:/utils/job-controller).
 ;
+        .LIBRARY "lib.mlb"
         .LIBRARY "starlet.mlb"
+        $UCBDEF
+        $PCBDEF
         $SSDEF
         $IODEF
         $MSGDEF
@@ -61,6 +64,8 @@
         $PRVDEF
         $PRCDEF
         $BRKDEF
+
+        .EXTERNAL SYS$GL_JOBCTLMB, SCH$GL_CURPCB
 
 BATCHFLAGS = PRC$M_BATCH!PRC$M_DETACH    ; a batch job's process: $CREPRC's STSFLG
 MSGMAX = 4096                           ; MBA1:'s longest message
@@ -193,10 +198,15 @@ QUITAB: .LONG   QUI$_DISPLAY_QUEUE, DISPQ
         .LONG   QUI$_CANCEL_OPERATION, CANCEL
         .LONG   0
 
-; START: reads MBA1:'s requests and termination messages, event flag 1,
-; and waits for a job's time, event flag 2, until the system stops.
+; START: makes this process MBA1:'s owner, whose answers alone $SNDJBC
+; and $GETQUI take, reads its requests and termination messages, event
+; flag 1, and waits for a job's time, event flag 2, until the system
+; stops.
         .ENTRY  START, ^M<R2, R3, R4, R5, R6, R7, R8, R9, R10, R11>
-        $ASSIGN_S DEVNAM=MBX, CHAN=CHAN
+        $CMKRNL_S ROUTIN=CLAIM
+        BLBS    R0, 5$
+        RET
+5$:     $ASSIGN_S DEVNAM=MBX, CHAN=CHAN
         BLBS    R0, 10$
         RET
 10$:    $QIO_S  EFN=#1, CHAN=CHAN, FUNC=#IO$_READVBLK, IOSB=RIOSB, P1=REQ, P2=#MSGMAX
@@ -217,8 +227,20 @@ QUITAB: .LONG   QUI$_DISPLAY_QUEUE, DISPQ
         BSBW    SETTIMER
         BRB     10$
 
+; CLAIM: in kernel mode: this process becomes MBA1:'s owner, its UCB's
+; UCB$L_PID. R0 = SS$_NORMAL, or SS$_NOSUCHDEV without MBA1:.
+        .ENTRY  CLAIM, ^M<>
+        MOVL    #SS$_NOSUCHDEV, R0
+        MOVL    G^SYS$GL_JOBCTLMB, R1
+        BEQL    90$
+        MOVL    G^SCH$GL_CURPCB, R0
+        MOVL    PCB$L_PID(R0), UCB$L_PID(R1)
+        MOVL    #SS$_NORMAL, R0
+90$:    RET
+
 ; PROCESS: does the message in REQ: a termination message, or a request,
-; which it answers, unless the answer waits.
+; which it answers, unless the answer waits. A request that isn't whole
+; is answered with SS$_BADPARAM, if it names where.
 PROCESS:
         .JSB_ENTRY
         $GETTIM_S TIMADR=NOW
@@ -231,12 +253,16 @@ PROCESS:
         CMPW    REQ, #MSG$_GETQUI
         BEQL    20$
         RSB                             ; not ours
-20$:    BSBW    PARSE
-        BLBC    R0, 90$
-        MOVL    RIOSB+4, WHOPID
+20$:    MOVAB   RBUF+4, RPTR
+        BSBW    PARSE
+        BLBS    R0, 25$
+        MOVL    #SS$_BADPARAM, R0
+        CMPW    RIOSB+2, #4             ; the reply mailbox's unit
+        BGEQU   80$
+        RSB
+25$:    MOVL    RIOSB+4, WHOPID
         $GETJPIW_S PIDADR=WHOPID, ITMLST=WHOITEMS
         BLBC    R0, 90$                 ; gone already
-        MOVAB   RBUF+4, RPTR
         MOVAB   SJCTAB, R1
         CMPW    REQ, #MSG$_SNDJBC
         BEQL    30$
@@ -752,7 +778,21 @@ CREATEQ:
         BLBS    R0, 5$
         MOVL    #JBC$_NOTSUPPORTED, R0
         BRB     90$
-5$:     MOVAB   QNAME, R1
+5$:     MOVL    #SJC$_BASE_PRIORITY, R0 ; the values, before anything changes
+        BSBW    ITEML
+        BLBC    R0, 6$
+        MOVL    #JBC$_INVPARVAL, R0
+        CMPL    R1, #31
+        BGTRU   90$
+6$:     MOVL    #SJC$_JOB_LIMIT, R0
+        BSBW    ITEML
+        BLBC    R0, 7$
+        MOVL    #JBC$_INVPARVAL, R0
+        TSTL    R1
+        BEQL    90$
+        CMPL    R1, #255
+        BGTRU   90$
+7$:     MOVAB   QNAME, R1
         BSBW    FINDQ
         TSTL    R6
         BNEQ    10$
@@ -770,18 +810,10 @@ CREATEQ:
 10$:    MOVL    #SJC$_BASE_PRIORITY, R0
         BSBW    ITEML
         BLBC    R0, 20$
-        MOVL    #JBC$_INVPARVAL, R0
-        CMPL    R1, #31
-        BGTRU   90$
         MOVL    R1, QB_PRI(R6)
 20$:    MOVL    #SJC$_JOB_LIMIT, R0
         BSBW    ITEML
         BLBC    R0, 30$
-        MOVL    #JBC$_INVPARVAL, R0
-        TSTL    R1
-        BEQL    90$
-        CMPL    R1, #255
-        BGTRU   90$
         MOVL    R1, QB_LIMIT(R6)
 30$:    MOVL    #SJC$_OWNER_UIC, R0
         BSBW    ITEML
@@ -964,7 +996,10 @@ ENTER:
         MOVL    R6, JB_QUEUE(R7)
         BSBW    NEWENTRY
         MOVL    R0, JB_ENTRY(R7)
-        MOVAL   QB_JOBS(R6), R1         ; last on the queue: the entries rise
+        BNEQ    58$
+        MOVL    #JBC$_NOQUESPACE, R0
+        BRB     80$
+58$:    MOVAL   QB_JOBS(R6), R1         ; last on the queue: the entries rise
 60$:    TSTL    (R1)
         BEQL    65$
         MOVL    (R1), R1
@@ -1017,9 +1052,11 @@ FILENAME:
         MOVC3   R2, (R3), JB_NAME+1(R7)
         RSB
 
-; NEWENTRY: R0 = an entry number no job has, from NEXTENT, 1 to 9999.
+; NEWENTRY: R0 = an entry number no job has, from NEXTENT, 1 to 9999,
+; or 0 if every one has.
 NEWENTRY:
         .JSB_ENTRY
+        MOVL    #9999, R8               ; each at most once
 10$:    MOVL    NEXTENT, R9
         INCL    NEXTENT
         CMPL    NEXTENT, #9999
@@ -1028,8 +1065,10 @@ NEWENTRY:
 20$:    MOVL    R9, R0
         BSBW    FINDJ
         TSTL    R7
-        BNEQ    10$
-        MOVL    R9, R0
+        BEQL    30$
+        SOBGTR  R8, 10$
+        CLRL    R9
+30$:    MOVL    R9, R0
         RSB
 
 ; JOBARG: the job ENTRY_NUMBER names: R7 = its block, R6 = its queue's,
@@ -1482,9 +1521,9 @@ CANCEL:
 ; its pending jobs, in the order they came, up to its job limit.
 SCHEDULE:
         .JSB_ENTRY
+        $GETTIM_S TIMADR=NOW            ; SETTIMER's too
         TSTL    QMGR
         BEQL    90$
-        $GETTIM_S TIMADR=NOW
         MOVL    QUEUES, R6
 10$:    TSTL    R6
         BEQL    90$
@@ -1531,11 +1570,11 @@ RUNJOB:
         RSB
 
 ; SETTIMER: the timer, event flag 2, set for the time of the first job
-; waiting for one, if any does.
+; waiting for one, if any does, by NOW, SCHEDULE's: a job whose time
+; comes between the two is one or the other's.
 SETTIMER:
         .JSB_ENTRY
         $CANTIM_S REQIDT=#1
-        $GETTIM_S TIMADR=NOW
         CLRQ    MINAFTER
         MOVL    QUEUES, R6
 10$:    TSTL    R6
@@ -1564,13 +1603,22 @@ SETTIMER:
 
 ; JOBEND: REQ = a termination message. The job whose process it was
 ; ends, with the process's final status, or JBC$_JOBABORT if DELETE_JOB
-; deleted it.
+; deleted it. Only one the process sent, which the mailbox's PID says,
+; once it has gone, counts: a running job can't end itself early.
+; ponytail: one that finds MBA1: full is lost, as any mailbox write
+; is, and its job stays executing; VMS's ends it with
+; JBC$_INTERNALERROR. Mailboxes with protection would keep others' writes out.
 JOBEND:
         .JSB_ENTRY
         MOVL    REQ+ACC$L_PID, R0
         BEQL    90$
         CMPL    R0, RIOSB+4             ; the process's own: no one else's says it ended
         BNEQ    90$
+        MOVL    R0, WHOPID              ; and it has: rundown sends it once the
+        $GETJPIW_S PIDADR=WHOPID, ITMLST=WHOITEMS       ; process can't be found
+        CMPL    R0, #SS$_NONEXPR
+        BNEQ    90$
+        MOVL    REQ+ACC$L_PID, R0
         BSBW    FINDPID
         TSTL    R7
         BEQL    90$

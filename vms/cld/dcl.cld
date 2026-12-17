@@ -332,7 +332,7 @@ define syntax SET_FILE
 define syntax SET_ENTRY
 	image QUEMAN
 	parameter P1, label=OPTION, value(required, type=SET_OPTIONS)
-	parameter P2, label=ENTRY, prompt="Entry", value(required)
+	parameter P2, label=ENTRY, prompt="Entry", value(required, type=$number)
 	qualifier AFTER, value(required)
 	qualifier HOLD
 	qualifier NAME, value(required)

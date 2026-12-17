@@ -8,18 +8,18 @@ define verb DELETE
 	qualifier LOG
 	qualifier SYMBOL, nonnegatable, syntax=DELETE_SYMBOL
 	qualifier QUEUE, nonnegatable, syntax=DELETE_QUEUE
-	qualifier ENTRY, nonnegatable, value(required, list), syntax=DELETE_ENTRY
+	qualifier ENTRY, nonnegatable, value(required, list, type=$number), syntax=DELETE_ENTRY
 
 define syntax DELETE_QUEUE
 	image QUEMAN
 	parameter P1, label=QUEUE_NAME, prompt="Queue", value(required)
 	qualifier QUEUE, nonnegatable, syntax=DELETE_QUEUE
-	qualifier ENTRY, nonnegatable, value(required, list), syntax=DELETE_ENTRY
+	qualifier ENTRY, nonnegatable, value(required, list, type=$number), syntax=DELETE_ENTRY
 
 define syntax DELETE_ENTRY
 	image QUEMAN
 	parameter P1, label=QUEUE_NAME
-	qualifier ENTRY, nonnegatable, value(required, list), syntax=DELETE_ENTRY
+	qualifier ENTRY, nonnegatable, value(required, list, type=$number), syntax=DELETE_ENTRY
 
 define syntax DELETE_SYMBOL
 	cliroutine DELSYM

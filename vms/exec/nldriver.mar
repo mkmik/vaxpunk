@@ -6,8 +6,8 @@
 ; any other function does nothing, successfully. A batch job without a
 ; log file writes its output there
 ; (docs/adr/0051-batch-jobs-and-the-job-controller.md). As on VMS, its
-; class is DC$_MAILBOX and its type DT$_NULL, but it isn't a mailbox,
-; DEV$M_MBX; SHOW DEVICES lists it only when it is named.
+; class is DC$_MAILBOX, its type DT$_NULL, and it has DEV$M_MBX, so SHOW
+; DEVICES lists it only when it is named, as it does the mailboxes.
 ;
         .LIBRARY "lib.mlb"
         .LIBRARY "starlet.mlb"
@@ -21,7 +21,7 @@
 
         .EXTERNAL IOC$ALLOCDONE, IOC$REQCOM, IOC$LINK_DDB, IOC$RETURN
 
-NUL = DEV$M_REC!DEV$M_SHR!DEV$M_AVL!DEV$M_IDV!DEV$M_ODV ; the null device's DEV$ bits
+NUL = DEV$M_REC!DEV$M_SHR!DEV$M_AVL!DEV$M_MBX!DEV$M_IDV!DEV$M_ODV ; the null device's DEV$ bits, VMS's
 
         .PSECT  EXEC$DATA, NOEXE, WRT, QUAD
         DDT     NL$DDT, NL$FDT          ; the null device's driver

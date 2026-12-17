@@ -3079,12 +3079,15 @@ INSTALL:
 
 ; GETIFAB: R8 = an IFI, with PPFBIT or not. R7 = its IFAB, R9 = the
 ; current PCB, R0 = RMS$_NORMAL, or RMS$_IFI if the process has no such
-; file open.
+; file open, or the IFI has PPFBIT and isn't a process permanent file's.
 GETIFAB:
         .JSB_ENTRY  SCRATCH=<R7, R9>
         MOVL    SCH$GL_CURPCB, R9
-        BICL2   #PPFBIT, R8
-        TSTL    R8
+        BBCC    #14, R8, 5$             ; PPFBIT
+        CMPL    R8, #MAXIFI
+        BGTRU   80$
+        BBC     R8, PCB$L_CLIFILES(R9), 80$
+5$:     TSTL    R8
         BEQL    80$
         CMPL    R8, #MAXIFI
         BGTRU   80$
@@ -3264,8 +3267,11 @@ RABIFAB:
         MOVZWL  RAB$W_ISI(R10), R8
         BSBW    GETIFAB
         BLBC    R0, 80$
-        BBS     #14, RAB$W_ISI(R10), 10$        ; PPFBIT: the file's stream, whoever's RAB
-        CMPL    IFB$L_RAB(R7), R10
+        BBC     #14, RAB$W_ISI(R10), 5$         ; PPFBIT: the file's stream, whoever's RAB,
+        TSTL    IFB$L_RAB(R7)                   ; once its own is connected
+        BEQL    80$
+        BRB     10$
+5$:     CMPL    IFB$L_RAB(R7), R10
         BNEQ    80$
 10$:    MOVL    IFB$L_VCB(R7), F11$GL_VCB
         MOVL    #RMS$_NORMAL, R0
